@@ -2,6 +2,20 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.7 - 2026-11-28
+
+- Fixed: when a change to a memory's files is refused, the way out the refusal names now passes however Claude reads
+  it, whether it keeps the rest of the condition as sent, keeps it as stored, or sends the files alone; where "leave the
+  files as they are" would be refused under one of those readings, the refusal names another way that passes (#458).
+- Fixed: the README names the memory format this version writes (`2.6`), and describes `get_memory`'s `ownMoment` and
+  `arrives` answers and what a line of `memories_in_play` cut to its title says about that memory's own moment
+  (#504, #521).
+- Fixed: `/neocortex:therapy` no longer tells you a new moment for a memory comes before such a mistake; it says the
+  moment as the cue it fires on and what happens at it, a failed call included: the memory arrives beside the error,
+  after the call ran (#534).
+- Internal: the race test and the release gate's check of the hook after a failed file tool now give the verdict the
+  code earns (#522, #464); nothing a user notices.
+
 ## 0.16.6 - 2026-11-28
 
 - Fixed: a memory saved straight into user scope, or a change to a memory already there, is now refused when its words

@@ -46305,7 +46305,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "0.16.6",
+  version: "0.16.7",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -46704,6 +46704,9 @@ function wayPasses(changed, stored, existing) {
     return target !== void 0 && linkProblem("overrides", changed, target) === null;
   });
 }
+function readingsOf(readings, stored, existing) {
+  return readings.every((reading) => wayPasses(reading, stored, existing));
+}
 function kindOf(pattern) {
   return `**/${pattern.replace(/^\/+/, "")}`;
 }
@@ -46723,6 +46726,9 @@ function wayList(...ways) {
   const named = ways.filter(([passes]) => passes).map(([, way]) => way);
   return named.length === 0 ? "" : `; ${named.join(", or ")}`;
 }
+function wholeCondition(call) {
+  return { ...call, appliesWhen: canonicalCondition({ files: [...canonicalCondition(call.appliesWhen)?.files ?? []] }) };
+}
 function withFiles(memory, patterns) {
   const { files: _files, ...rest } = canonicalCondition(memory.appliesWhen) ?? {};
   return { ...memory, appliesWhen: canonicalCondition({ ...rest, ...patterns === void 0 ? {} : { files: [...patterns] } }) };
@@ -46735,7 +46741,13 @@ function filesProblems(written, files, existing, stored, delivery = true, named 
   };
   const update = stored !== void 0;
   const kept = withFiles(written, stored === void 0 ? void 0 : canonicalCondition(stored.appliesWhen)?.files);
-  const without = () => !(update && sameCondition(kept.appliesWhen, written.appliesWhen)) && passes(kept);
+  const without = () => {
+    if (update && sameCondition(kept.appliesWhen, written.appliesWhen)) return false;
+    const readings = update ? [kept, { ...written, appliesWhen: stored.appliesWhen }, wholeCondition(kept)] : [kept];
+    if (!named || !readingsOf(readings, stored, existing)) return false;
+    seen.way = true;
+    return true;
+  };
   const problems = [];
   if (delivery && written.delivery !== "edit") problems.push(CONDITION_TEXT.filesDelivery({ edit: passes({ ...written, delivery: "edit" }), without: without(), twoCalls }, update));
   if (written.scope.kind === "project") problems.push(update ? CONDITION_TEXT.filesProject(false, without(), twoCalls) : CONDITION_TEXT.filesProject(passes({ ...written, scope: USER })));
@@ -46791,7 +46803,7 @@ function waysOut(written, stored, existing) {
     }
   }
   const fewest = Math.min(...passing.map(({ parts }) => parts.length));
-  const whole2 = (call) => ({ ...call, appliesWhen: canonicalCondition({ files: [...canonicalCondition(call.appliesWhen)?.files ?? []] }) });
+  const whole2 = wholeCondition;
   return passing.filter(({ parts }) => parts.length === fewest).map(
     ({ parts, call, files: filesPart }) => stored !== void 0 && filesPart && !wayPasses(whole2(call), stored, existing) ? [...parts, "its other condition parts kept"] : parts
   );
@@ -46866,7 +46878,10 @@ function conditionProblems(written, stored, current, existing, named = true) {
   if (after?.files !== void 0 && (filesChanged || !isRule(stored) && isRule(written))) {
     problems.push(...filesProblems(written, after.files, existing, stored, !deliveryKept, named, named && twoCallsPass(written, stored, existing), seen));
   } else if (filesChanged && (stored.scope.kind === "project" || written.scope.kind === "project") && (isRule(stored) || isRule(written))) {
-    problems.push(CONDITION_TEXT.filesProject(false, passes(withFiles(written, before?.files)), twoCalls()));
+    const keptCall = withFiles(written, before?.files);
+    const keptPasses = named && wayPasses(keptCall, stored, existing) && readingsOf([{ ...written, appliesWhen: stored.appliesWhen }, wholeCondition(keptCall)], stored, existing);
+    if (keptPasses) seen.way = true;
+    problems.push(CONDITION_TEXT.filesProject(false, keptPasses, twoCalls()));
   }
   if (deliveryKept) {
     const ways = { edit: !isRule(stored) && passes({ ...written, delivery: "edit" }), twoCalls: twoCalls() };

@@ -148,11 +148,12 @@ One offer per treatment, each answered on its own. Show before and after, so the
   say what to do, not only what not to do. Give both lengths when the length is the problem.
 - **A reframe** (6): the why stays; either the conclusion changes, or where the memory applies narrows (its condition
   or its scope).
-- **A moment** (1): a moment of its own that comes before such a mistake as this one, said as the cue it fires on —
+- **A moment** (1): a moment of its own, said as the cue it fires on —
   the tool and pattern of a call or failure mark, the file of a file rule, or the phrase of a reply mark — and what
   that moment does: at a shell command or another tool call that changes something, it stops that call once and the
   call made again runs when the memory is set to be **read first**, and arrives beside the result when it is not; at a
-  write, an edit, a read or a skill, and at a reply, it arrives beside the result, after the call or the reply has run.
+  write, an edit, a read or a skill, and at a reply, it arrives beside the result, after the call or the reply has run;
+  at a call that fails, it arrives beside its error, after the call has run.
   Show it before and after, and say where the memory then arrives besides the moment it
   keeps: a call, failure or reply mark and a wider condition are added beside the one it has, never in place of it.
   - **Every cue comes with how often it met one.** Call `count_cues` once per offer, with the memory's id, the
@@ -248,14 +249,15 @@ One offer per treatment, each answered on its own. Show before and after, so the
   - A rule whose intent no longer holds, or whose wording drifted from its `why`, is changed or deleted by the user on
     their own ask. Neither is a therapy treatment: treat the diagnosis as the whole of what you give.
   - **A rule may be offered another moment** (dysfunction 1): only at moments at which it still loads, and never a
-    mark, which a rule cannot carry. Say beforehand that Claude Code asks the user to confirm the change with what it
-    affects; on their decline nothing changes and you say so. A moment change never makes a rule a memory that is no
-    rule, and a rule is never offered a wording afterwards.
+    mark, which a rule cannot carry. Say when it then loads: before Claude acts at that moment, with file patterns
+    before each write or edit of a matching file. Say beforehand that Claude Code asks the user to confirm the change
+    with what it affects; on their decline nothing changes and you say so. A moment change never makes a rule a memory
+    that is no rule, and a rule is never offered a wording afterwards.
 - **A user memory** reaches every place, not only this one; say so before they answer.
 - **Making it a rule**: a moment that would make an ordinary memory load in full at the start, at a prompt, at a
-  question, at a subagent's start or at an edit (a file rule among them) makes it a rule. Say beforehand that Claude
-  Code asks the user to confirm it with what it affects, and name the call, failure or reply mark it loses, since a
-  rule keeps none.
+  question, at a subagent's start or at an edit (a file rule among them, before each write or edit of a matching file)
+  makes it a rule. Say beforehand that Claude Code asks the user to confirm it with what it affects, and name the
+  call, failure or reply mark it loses, since a rule keeps none.
 - When the proposed wording says otherwise than **another memory** that arrives at the same moment or in the same
   place, name that memory and quote what it says before they answer; they may treat both, one or neither.
 
