@@ -2,6 +2,13 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.9 - 2026-11-30
+
+- Internal: the refusal live check now runs three cases by default, each in its own scratch store and session: 30
+  memories pushed by the main session, one memory longer than Claude Code shows inline, and a push made by a subagent,
+  judged on the refusal the subagent itself got; `--cases` picks a subset, and the run passes only when every case
+  passes (#541). Nothing a user of the plugin notices.
+
 ## 0.16.8 - 2026-11-30
 
 - Fixed: a stopped call's refusal now reaches Claude whole however long its memories are. Claude Code shows about 50,000
