@@ -2,6 +2,17 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.8 - 2026-11-30
+
+- Fixed: a stopped call's refusal now reaches Claude whole however long its memories are. Claude Code shows about 50,000
+  characters of a refusal and cuts the middle of anything longer, so memories in the cut never reached Claude and the
+  call made again ran without them. Within NeoCortex's own 40,000-character bound a refusal reads exactly as before,
+  with every memory's whole text in it; past that every memory is still named with its rule, a memory whose whole text is
+  not shown says `get_memory <id>` shows it, and the call made again still runs (#540).
+- Internal: the refusal live check runs under your own home folder and login, and names how Claude Code cut a refusal
+  when it did (#493); the therapy live check judges an offer against the skill's own rule text (#509). Nothing a user
+  of the plugin notices.
+
 ## 0.16.7 - 2026-11-28
 
 - Fixed: when a change to a memory's files is refused, the way out the refusal names now passes however Claude reads

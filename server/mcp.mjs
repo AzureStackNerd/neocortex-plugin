@@ -46305,7 +46305,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "0.16.7",
+  version: "0.16.8",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -47755,6 +47755,7 @@ function scan(text, from, nested) {
 
 // src/deliver.ts
 var HOOK_CAP = 1e4;
+var REFUSAL_BOUND = 4e4;
 var WARNING_RESERVE = 600;
 var LEGACY_FULL_SHARE = 6e3;
 var MAX_LISTED = 5;
@@ -48508,18 +48509,50 @@ function inputSettle(active, byId, problems, call) {
     const warnings = [problemWarning(naming, named)].filter((warning) => warning !== "");
     const lead = warnings.join("\n\n");
     const capped = lead === "" ? HOOK_CAP : Math.max(0, HOOK_CAP - lead.length - 2 * warnings.length);
-    const room = stopping ? Number.MAX_SAFE_INTEGER : capped;
     const brought = active.filter((memory) => memory.callInput !== void 0 && (owed.seen.includes(memory.id) || owedStop.includes(memory.id)));
-    const { parts, kept, settled } = fillChosen(brought, byId, [room], [], null, fullBlock, !stopping);
-    const stopped2 = stopping ? kept.flat().filter((memory) => owed.stopping?.includes(memory.id) === true).map((memory) => memory.id) : [];
+    const { parts, kept, settled } = fillChosen(brought, byId, [stopping ? Number.MAX_SAFE_INTEGER : capped], [], null, fullBlock, !stopping);
+    const whole2 = [lead, parts[0]].filter((text) => text !== "").join("\n\n");
+    const stopped2 = stopping ? brought.filter((memory) => owedStop.includes(memory.id)).map((memory) => memory.id) : [];
+    if (stopping && REFUSAL_LEAD.length + 2 + whole2.length > REFUSAL_BOUND) {
+      const bounded = boundedStopText(brought, byId, lead, named);
+      return { ...bounded, named, claimed: [...owed.named], ...stopped2.length === 0 ? {} : { stopped: stopped2 } };
+    }
     return {
-      text: [lead, parts[0]].filter((text) => text !== "").join("\n\n"),
+      text: whole2,
       arrived: arrivalsOf(kept.flat(), "full", named),
-      had: [...kept.flat(), ...settled].map((memory) => memory.id),
+      had: (stopping ? brought : [...kept.flat(), ...settled]).map((memory) => memory.id),
       named,
       claimed: [...owed.named],
       ...stopped2.length === 0 ? {} : { stopped: stopped2 }
     };
+  };
+}
+function boundedStopText(brought, byId, lead, named) {
+  const ordered = [...brought].sort((a, b) => Number(b.readFirst === true) - Number(a.readFirst === true));
+  const hint = (memory) => ` \u2014 not below: get_memory ${shortId(memory.id)}`;
+  const build = (shown3, namesOnly) => {
+    const names = ordered.map((memory) => `${indexLine(memory)}${shown3.has(memory.id) ? "" : hint(memory)}`).join("\n");
+    const bodies = ordered.filter((memory) => shown3.has(memory.id)).map((memory) => fullBlock(memory, byId)).join("\n\n");
+    const close = shown3.size === ordered.length ? "" : namesOnly ? `This refusal names all ${ordered.length} memories and holds none of their whole texts: their names alone are longer than ${REFUSAL_BOUND} characters. Before you make this call again, read each one with get_memory, using its id.` : `The whole text of ${ordered.length - shown3.size} of these ${ordered.length} memories is not below. Before you make this call again, read each one marked "not below" with get_memory, using its id.`;
+    return [lead, names, close, bodies].filter((part) => part !== "").join("\n\n");
+  };
+  const fits = (shown3) => REFUSAL_LEAD.length + 2 + build(shown3, false).length <= REFUSAL_BOUND;
+  const shown2 = /* @__PURE__ */ new Set();
+  for (const memory of ordered) {
+    const candidate = /* @__PURE__ */ new Set([...shown2, memory.id]);
+    if (fits(candidate)) shown2.add(memory.id);
+  }
+  const text = build(shown2, shown2.size === 0 && !fits(shown2));
+  return {
+    text,
+    arrived: [
+      ...arrivalsOf(ordered.filter((memory) => shown2.has(memory.id)), "full"),
+      ...ordered.filter((memory) => !shown2.has(memory.id)).map((memory) => ({ id: memory.id, how: "index" })),
+      ...named.filter((id) => !ordered.some((memory) => memory.id === id)).map((id) => ({ id, how: "named" }))
+    ],
+    had: ordered.map((memory) => memory.id),
+    named: [...named],
+    claimed: []
   };
 }
 function inputAnswer(active, byId, problems, call, claim2) {
@@ -48836,7 +48869,7 @@ function deliveredOnes(record2, agent, pending, until) {
       const previous = arrived.get(memory.id);
       const brought = memory.how === "named" ? void 0 : { how: memory.how, moment, kind: note.moment, time: note.time };
       const moments = previous === void 0 ? [moment] : previous.moments.includes(moment) ? previous.moments : [...previous.moments, moment];
-      const stops = note.stopped === true && memory.how === "full" ? [...previous?.stops ?? [], { ...note.tool === void 0 ? {} : { tool: shownCut(note.tool, 80) }, moment, time: note.time }] : previous?.stops ?? [];
+      const stops = note.stopped === true && (memory.how === "full" || memory.how === "index") ? [...previous?.stops ?? [], { ...note.tool === void 0 ? {} : { tool: shownCut(note.tool, 80) }, moment, time: note.time }] : previous?.stops ?? [];
       arrived.set(memory.id, {
         id: memory.id,
         how: memory.how,

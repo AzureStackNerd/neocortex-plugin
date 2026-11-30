@@ -183,7 +183,9 @@ that cannot be taken back, and one NeoCortex cannot tell only reads — gets the
 the call ran; it is **refused once** with the memory as the reason, before it runs, and the same call then runs, only
 when the memory is set to be **read first** (`readFirst: true`), your choice per memory, and beside is the default for
 every memory saved before that choice existed. A refusal's reason is not held to the 10,000 characters a hook's context
-gets, so every memory about that call is in it. Its `tool` may name several tools separated by `|`, such as
+gets, so every memory about that call is in it: within 40,000 characters each memory's whole text is in the refusal, and
+past that every memory is still named with its rule while the whole text of any not shown is one `get_memory` call away.
+Its `tool` may name several tools separated by `|`, such as
 `Write|Edit|MultiEdit|NotebookEdit`, so one memory about written words arrives at every kind of write. A memory that
 merely mentions a command is not marked about it, a call the mark is not about brings nothing, and a rule cannot carry
 one yet. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a call of them, so it would never
