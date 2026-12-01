@@ -2,6 +2,14 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.10 - 2026-12-01
+
+- A Dreamer accept that changes more rules than one confirmation can list is now shown and confirmed a page at a
+  time, instead of being refused for ever with advice to split it (#448).
+- When a Dreamer accept is refused because another machine's newer NeoCortex wrote a memory, it now tells you to
+  update NeoCortex on this machine instead of repairing the record, and a refusal over a memory the proposal only
+  counts in another project no longer names that memory (#450, #451).
+
 ## 0.16.9 - 2026-11-30
 
 - Internal: the refusal live check now runs three cases by default, each in its own scratch store and session: 30

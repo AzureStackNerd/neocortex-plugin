@@ -46305,7 +46305,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "0.16.9",
+  version: "0.16.10",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -50403,6 +50403,14 @@ function isLater(a, b) {
 }
 
 // src/dream/apply.ts
+function problemRefusal(id, problem) {
+  return problem.newerFormat === void 0 ? { reason: "unreadable", id } : { reason: "newer", id };
+}
+function countedRest(proposal, refusal2, visible) {
+  if (!("id" in refusal2)) return false;
+  const rest = proposal.rests.find((one) => one.id === refusal2.id);
+  return rest !== void 0 && !visible.some((scope) => sameScope(scope, rest.scope));
+}
 function supersedeMark(retired, survivor) {
   const carried = [];
   const dropped = [];
@@ -50433,7 +50441,7 @@ function planApply(proposal, records, context) {
     if (written.has(rest.id)) continue;
     const record2 = recordOf3(rest.id);
     if (record2 === void 0) return refuse({ reason: "moved", id: rest.id, how: "deleted" });
-    if ("problem" in record2) return refuse({ reason: "unreadable", id: rest.id });
+    if ("problem" in record2) return refuse(problemRefusal(rest.id, record2.problem));
     if (rest.shown && !sameScope(record2.scope, rest.scope)) return refuse({ reason: "moved", id: rest.id, how: "scope" });
     if (record2.stored.revision !== rest.revision) return refuse({ reason: "moved", id: rest.id, how: "changed" });
   }
@@ -50445,7 +50453,7 @@ function planOfIntent(proposal, recordOf3, restOf, context) {
   const stepOf = (id, done, write, retire = false) => {
     const record2 = recordOf3(id);
     if (record2 === void 0) return retire ? null : { reason: "moved", id, how: "deleted" };
-    if ("problem" in record2) return { reason: "unreadable", id };
+    if ("problem" in record2) return problemRefusal(id, record2.problem);
     if (done(record2.stored.memory)) return null;
     if (!visible.some((scope) => sameScope(scope, record2.scope))) return { reason: "elsewhere", id };
     const rest = restOf(id);
@@ -50479,7 +50487,7 @@ function planOfIntent(proposal, recordOf3, restOf, context) {
     const retiring = recordOf3(intent.retired);
     if (retired !== null && (proposal.kind === "duplicate" || proposal.kind === "repeat") && retiring !== void 0 && "stored" in retiring && coveringTwin(retiring.stored.memory, userScope) === null) {
       const unknown2 = userUnread[0];
-      if (unknown2 !== void 0) return { refusal: { reason: "unreadable", id: unknown2 } };
+      if (unknown2?.id !== void 0) return { refusal: problemRefusal(unknown2.id, unknown2) };
       return { refusal: { reason: "narrower", id: intent.retired } };
     }
     return { steps: retired === null ? [] : [retired] };
@@ -51008,10 +51016,18 @@ var RuleRefusedError = class extends Error {
   answer;
   /** The answer without lines, for a refusal too long to send whole (A10): how many rules the call affects. */
   short;
-  constructor(answer, short = answer) {
+  /**
+   * The question an unconfirmed call of the same write gets, with the text it names to carry (#448 fix round 1): the
+   * guard's own needsRuleTool answer. A confirmation's refusal is a mismatch for every write of a page -- one page is
+   * never all the lines -- and `answer` there says nothing to carry, so a page reads its lead and its carry from here.
+   * Only a field of the error: no answer's words change, below the cap included.
+   */
+  ask;
+  constructor(answer, short = answer, ask) {
     super(answer.error);
     this.answer = answer;
     this.short = short;
+    this.ask = ask;
   }
 };
 var DONE = { create: "saved", update: "changed", remove: "deleted" };
@@ -51073,8 +51089,44 @@ var RULE_TEXT = {
   keepOne: (id, scope) => {
     const where = scopeWords(scope);
     return `Nothing was deleted: memory ${shortId(id)} has another record in ${where}, which would load there once this one is deleted; this session cannot check what that changes there. A memory keeps one record: show the user; to keep the one in ${where}, delete this one in a session of ${where}, where both records show.`;
-  }
+  },
+  /**
+   * The words a page of a Dreamer accept adds after its refusal's own lead sentence (#448, How lines of 2026-11-30): how
+   * many of its lines are confirmed, and what confirming the ones below does. The count is this call's own, so no page
+   * number can go stale; total is the number of lines the accept changes as it stands now.
+   */
+  page: (confirmed, total) => `This accept changes more lines than one refusal can list: ${confirmed} of its ${total} lines are confirmed, and affects holds the next ones. Nothing is written until all ${total} are confirmed; each confirmation answers with the next lines.`,
+  /** The same words for the page that writes the accept, which only the confirmed tool may do (#448, How lines). */
+  pageLast: (confirmed, total) => `This accept changes more lines than one refusal can list: ${confirmed} of its ${total} lines are confirmed, and affects holds the last ones. Confirming them with dream_decide_rule writes the accept.`,
+  /** The note that the lines changed since the last page (#448 S18), before the count sentence. */
+  pageChanged: "The rules this accept changes differ from those at the last page.",
+  /**
+   * The heading of a page of one rule whose own lines need more than one page (#448 S10): the rule's id and the title
+   * its own lines already name, and where this page's lines sit among them.
+   */
+  pageRule: (id, shownTitle, first, last, total) => `These are lines ${first}-${last} of the ${total} this accept changes for memory ${shortId(id)} ${JSON.stringify(shownCut(shownTitle, TITLE_MAX2))}.`
 };
+var PAGE_LINES_MAX = (() => {
+  const longest = (texts) => texts.reduce((a, b) => b.length > a.length ? b : a);
+  const envelope = longest([
+    RULE_TEXT.needsRuleTool("remove", [...TEXT_FIELDS], "dream_decide_rule"),
+    RULE_TEXT.needsText([...TEXT_FIELDS], "dream_decide_rule"),
+    RULE_TEXT.textDiffers([...TEXT_FIELDS], "dream_decide_rule", true),
+    RULE_TEXT.mismatch("remove", "dream_decide_rule")
+  ]);
+  const extra = [
+    RULE_TEXT.page(99999, 99999),
+    RULE_TEXT.pageLast(99999, 99999),
+    RULE_TEXT.pageChanged,
+    RULE_TEXT.pageRule("00000000", "x".repeat(TITLE_MAX2), 99999, 99999, 99999),
+    // The halfway sentence of a supersede whose first write landed (#397), with two short ids.
+    `00000000 was changed, and then the change to memory 00000000 was refused, so the proposal is accepted and not fully applied; tell the user what did and did not change, and call dream_decide with accept and the same id to finish it`
+  ].reduce((sum, text) => sum + text.length + 1, 0) + // The changed note is followed by the question it introduces, so a page whose lines changed carries both (#448 fix
+  // round 1, F1): one envelope more, with its space.
+  envelope.length + 1;
+  const around = JSON.stringify({ error: "", tool: "dream_decide_rule", affects: [], carry: [...TEXT_FIELDS], page: { confirmed: 99999, total: 99999 } }).length;
+  return REFUSAL_MAX - envelope.length - extra - around;
+})();
 var UnknownRecordError = class extends Error {
   id;
   problem;
@@ -51189,13 +51241,15 @@ var RuleGuard = class {
     }
     const carried = confirmation.carried ?? [];
     if (carry.some((field) => !carried.includes(field))) {
-      throw new RuleRefusedError({ error: RULE_TEXT.needsText(carry, tool), tool, carry, affects }, short);
+      const answer = { error: RULE_TEXT.needsText(carry, tool), tool, carry, affects };
+      throw new RuleRefusedError(answer, short, answer);
     }
     if (differ.length > 0) {
       throw new RuleRefusedError({ error: RULE_TEXT.textDiffers(differ, tool, true), tool, ...carry.length > 0 ? { carry } : {}, affects }, short);
     }
     if (!sameLines(affects, confirmation.affects)) {
-      throw new RuleRefusedError({ error: RULE_TEXT.mismatch(write.kind, tool), tool, affects }, short);
+      const ask = { error: RULE_TEXT.needsRuleTool(write.kind, carry, tool), tool, ...carry.length > 0 ? { carry } : {}, affects };
+      throw new RuleRefusedError({ error: RULE_TEXT.mismatch(write.kind, tool), tool, affects }, short, ask);
     }
     return this.perform(write);
   }
@@ -51429,6 +51483,56 @@ function affectsOf(effect, before, after, created, standing, pushed = []) {
   const rest = pushed.slice(PUSHED_NAMED);
   if (rest.length > 0) lines.push(pushedRestLine(rest.length, FILL_MOMENTS.filter((moment) => rest.some((one) => one.moments.includes(moment)))));
   return lines.sort();
+}
+function samePageLines(a, b) {
+  return sameLines(a, b);
+}
+function digestOf(lines) {
+  return createHash4("sha256").update(lines.join("\n")).digest("hex").slice(0, 8);
+}
+var LINE_ID = /^([0-9a-f]{8}) "((?:[^"\\]|\\.)*)" /;
+function pageOfAll(current, confirmed) {
+  const done = new Set(confirmed);
+  const covered = current.filter((line) => done.has(line));
+  const pending = current.filter((line) => !done.has(line));
+  const slice = (lines) => {
+    const fits2 = [];
+    for (const line of lines) {
+      if (fits2.length > 0 && JSON.stringify([...fits2, line]).length > PAGE_LINES_MAX) break;
+      fits2.push(line);
+    }
+    return fits2;
+  };
+  const fits = slice(pending);
+  const last = fits.length === pending.length;
+  const shown2 = pending.length > 0 ? fits : tailOf([...current]);
+  const ids = [...new Set(shown2.map((line) => LINE_ID.exec(line)?.[1]))].filter((id) => id !== void 0);
+  const one = ids.length === 1 ? ids[0] : void 0;
+  const part = one === void 0 ? void 0 : partOf(current, shown2, one);
+  return { lines: shown2, current, confirmed: covered, last, ...part === void 0 ? {} : { part } };
+}
+function tailOf(current) {
+  const tail = [];
+  for (const line of [...current].reverse()) {
+    if (tail.length > 0 && JSON.stringify([line, ...tail]).length > PAGE_LINES_MAX) break;
+    tail.unshift(line);
+  }
+  return tail;
+}
+function partOf(current, shown2, id) {
+  const mine = current.filter((line) => LINE_ID.exec(line)?.[1] === id);
+  if (mine.length <= shown2.length) return void 0;
+  const first = mine.indexOf(shown2[0]);
+  const last = mine.indexOf(shown2[shown2.length - 1]);
+  if (first < 0 || last < 0) return void 0;
+  const literal2 = LINE_ID.exec(shown2[0])?.[2] ?? "";
+  let title = literal2;
+  try {
+    title = JSON.parse(`"${literal2}"`);
+  } catch {
+    title = literal2;
+  }
+  return { id, shownTitle: title, first: first + 1, last: last + 1, total: mine.length };
 }
 function loadingText(days, loads) {
   if (loads.every((value) => !value)) return "does not load";
@@ -51686,19 +51790,43 @@ var PROPOSAL_TEXT = {
     appliedUnreadable: "the record of an earlier apply of this proposal could not be read, so it stays closed; nothing was recorded; tell the user",
     appliedNewer: "the record of an earlier apply of this proposal was written by a newer NeoCortex; update NeoCortex on this machine; nothing was recorded"
   },
-  /** Why an accept wrote nothing (#397, design-dreamer 3 (m), (b), (d), (g)); each names what the user can do next. */
+  /**
+   * Why an accept wrote nothing (#397, design-dreamer 3 (m), (b), (d), (g)); each names what the user can do next. The one
+   * table of a refused accept's words (#450): `named` for a memory this session can see, `counted` for a rest the proposal
+   * only counts in a scope this session cannot see, which is never named by id or text (2.4). A counted text takes the
+   * reject clause only while the proposal waits, since an accepted proposal cannot be rejected.
+   */
   refused: {
-    "no-intent": () => "this proposal carries no writes, so accepting it does nothing; nothing was written",
-    moved: (id) => `memory ${shortId(id)} changed, moved or was deleted since this proposal was made, and nothing was written; show the user what changed and let the next proposal show it on its new text`,
-    unreadable: (id) => `memory ${shortId(id)} cannot be read, so nothing was written; the index names the record to repair, and the proposal can be accepted again after that`,
-    elsewhere: (id) => `memory ${shortId(id)} is not in this session's scopes, so nothing was written; a proposal is applied where its memories show`,
-    "two-records": (id) => `memory ${shortId(id)} has more than one record, so this change was refused; ask the user which record to keep, then accept the proposal again`,
-    unchecked: (id) => `memory ${shortId(id)} is not a memory this proposal rests on, so nothing was written; tell the user`,
-    twin: (id, held, covered) => `user scope already holds a memory this one repeats (${shortId(held ?? "")}), so promoting memory ${shortId(id)} was refused and nothing was written; ` + (covered === true ? "offer to retire this copy instead: it is already covered there. No retire proposal for it exists yet, so the next dream run proposes one; or delete the copy with delete_memory if the user prefers to do it now" : "that memory does not arrive everywhere and at every moment this copy does, so retiring the copy would lose its text there; it keeps arriving in this project, and no retire is offered"),
-    // #488 How line 10: a reject or keep-both is the way out, and it CLEARS the offer without changing a memory, since
-    // this version can never carry the accept out on these records (src/server.ts, decideCall: any decision but accept
-    // writes nothing). The memories' own conditions say it, never a place.
-    narrower: (id, held) => held === void 0 ? `no memory that arrives everywhere and at every moment memory ${shortId(id)} does covers it, so removing memory ${shortId(id)} was refused and nothing was written; the copy keeps arriving in its project. This proposal cannot be carried out on these memories: record a reject or keep-both for it with dream_decide to stop it waiting; either keeps the copy as it is` : `memory ${shortId(held)} does not arrive everywhere and at every moment memory ${shortId(id)} does, so removing memory ${shortId(id)} was refused and nothing was written; tell the user which of the two arrives in fewer places or at another moment. This proposal cannot be carried out on these memories: record a reject or keep-both for it with dream_decide to stop it waiting; either keeps both memories as they are`
+    named: {
+      "no-intent": () => "this proposal carries no writes, so accepting it does nothing; nothing was written",
+      moved: (id) => `memory ${shortId(id)} changed, moved or was deleted since this proposal was made, and nothing was written; show the user what changed and let the next proposal show it on its new text`,
+      unreadable: (id) => `memory ${shortId(id)} cannot be read, so nothing was written; the index names the record to repair, and the proposal can be accepted again after that`,
+      newer: (id) => `memory ${shortId(id)} was written by a newer NeoCortex; update NeoCortex on this machine, then accept this proposal again, and nothing was written`,
+      elsewhere: (id) => `memory ${shortId(id)} is not in this session's scopes, so nothing was written; a proposal is applied where its memories show`,
+      "two-records": (id) => `memory ${shortId(id)} has more than one record, so this change was refused; ask the user which record to keep, then accept the proposal again`,
+      unchecked: (id) => `memory ${shortId(id)} is not a memory this proposal rests on, so nothing was written; tell the user`,
+      twin: (id, held, covered) => `user scope already holds a memory this one repeats (${shortId(held ?? "")}), so promoting memory ${shortId(id)} was refused and nothing was written; ` + (covered === true ? "offer to retire this copy instead: it is already covered there. No retire proposal for it exists yet, so the next dream run proposes one; or delete the copy with delete_memory if the user prefers to do it now" : "that memory does not arrive everywhere and at every moment this copy does, so retiring the copy would lose its text there; it keeps arriving in this project, and no retire is offered"),
+      // #488 How line 10: a reject or keep-both is the way out, and it CLEARS the offer without changing a memory, since
+      // this version can never carry the accept out on these records (src/server.ts, decideCall: any decision but accept
+      // writes nothing). The memories' own conditions say it, never a place.
+      narrower: (id, held) => held === void 0 ? `no memory that arrives everywhere and at every moment memory ${shortId(id)} does covers it, so removing memory ${shortId(id)} was refused and nothing was written; the copy keeps arriving in its project. This proposal cannot be carried out on these memories: record a reject or keep-both for it with dream_decide to stop it waiting; either keeps the copy as it is` : `memory ${shortId(held)} does not arrive everywhere and at every moment memory ${shortId(id)} does, so removing memory ${shortId(id)} was refused and nothing was written; tell the user which of the two arrives in fewer places or at another moment. This proposal cannot be carried out on these memories: record a reject or keep-both for it with dream_decide to stop it waiting; either keeps both memories as they are`
+    },
+    // One text per reason that carries an id, so the compiler forces a no-id text for each and a counted id can never fall
+    // through to `named` (fail closed). The Dreamer's own proposals only ever read a counted rest, which meets the first
+    // four; a changed, moved or deleted one already offers the reject and reaches a waiting proposal alone (an accepted
+    // one is closed, closureOf); a newer one is cleared by the update; a broken or doubled one is settled where it
+    // arrives, or the waiting offer rejected. The rest are reached only by a proposal whose intent names a counted rest,
+    // which no producer makes: each says what happened without the id, and offers the reject while it waits.
+    counted: {
+      moved: () => "a memory this proposal counts in another place changed, moved or was deleted since this proposal was made, and nothing was written; record a reject for it with dream_decide, or leave it: a later Dreamer run may offer it again on the memories as they are now",
+      unreadable: (waiting) => "a memory this proposal counts in another place cannot be read and nothing was written; it has to be repaired where it arrives, and this proposal can be accepted again after that" + (waiting ? ", or record a reject for it with dream_decide" : ""),
+      newer: () => "a memory this proposal counts in another place was written by a newer NeoCortex; update NeoCortex on this machine, then accept this proposal again, and nothing was written",
+      "two-records": (waiting) => "one of the memories this proposal counts in another place has more than one record, so this change was refused and nothing was written; that can only be settled in a session where it arrives, and this proposal can be accepted again after that" + (waiting ? ", or record a reject for it with dream_decide" : ""),
+      elsewhere: (waiting) => "a memory this proposal counts in another place is not in this session's scopes, so nothing was written; a proposal is applied where its memories show" + (waiting ? "; record a reject for it with dream_decide" : ""),
+      unchecked: (waiting) => "a memory in another place is not a memory this proposal rests on, so nothing was written; tell the user" + (waiting ? ", and record a reject for it with dream_decide" : ""),
+      twin: (waiting) => "user scope already holds a memory that a memory this proposal counts in another place repeats, so the promote was refused and nothing was written" + (waiting ? "; record a reject for it with dream_decide" : ""),
+      narrower: (waiting) => "no memory that arrives everywhere and at every moment a memory this proposal counts in another place does covers it, so removing it was refused and nothing was written; it keeps arriving where it is" + (waiting ? ". This proposal cannot be carried out on these memories: record a reject or keep-both for it with dream_decide to stop it waiting" : "")
+    }
   },
   /** What dream_proposals adds to its next step while a proposal is accepted and its writes have not all run (#397). */
   unfinished: (count2) => `${count2} ${count2 === 1 ? "proposal is" : "proposals are"} accepted and not applied: its writes were refused or did not all run. Call dream_decide again with accept and the id, for each id under unfinished: it finishes what is left and changes nothing already done. Tell the user which one is unfinished and why, when the refusal said so.`,
@@ -52023,15 +52151,92 @@ ${TRACK_LOST_LINE}`;
       throw new StoreError(PROPOSAL_TEXT.failed(systemErrorCode(error62)));
     }
   };
+  const confirmedPages = /* @__PURE__ */ new Map();
+  const lastPages = /* @__PURE__ */ new Map();
+  let acceptChain = Promise.resolve();
+  const onAcceptChain = (work) => {
+    const step = acceptChain.then(work, work);
+    acceptChain = step.then(
+      () => void 0,
+      () => void 0
+    );
+    return step;
+  };
+  const pageKey = (id) => `${conversation.session}\0${id}`;
+  const pageOfRefusal = (cut, id, lines, confirmation) => {
+    if (lines.length === 0 || JSON.stringify(cut.answer).length <= REFUSAL_MAX) return void 0;
+    const key = pageKey(id);
+    const done = confirmedPages.get(key) ?? /* @__PURE__ */ new Set();
+    let page = pageOfAll(lines, done);
+    const mine = confirmation?.affects ?? [];
+    const added = mine.length > 0 && samePageLines(mine, page.lines);
+    if (added) {
+      for (const line of mine) done.add(line);
+      confirmedPages.set(key, done);
+      page = pageOfAll(lines, done);
+    }
+    return { page, added };
+  };
+  const pageAnswer = (cut, found, previous, asked2) => {
+    const { page, added } = found;
+    const changed = previous !== void 0 && previous !== digestOf(page.current);
+    const lead = changed ? RULE_TEXT.pageChanged : added ? asked2.question : cut.answer.error;
+    const parts = [];
+    if (page.part !== void 0) parts.push(RULE_TEXT.pageRule(page.part.id, page.part.shownTitle, page.part.first, page.part.last, page.part.total));
+    if (changed) parts.push(asked2.question);
+    parts.push(page.last ? RULE_TEXT.pageLast(page.confirmed.length, page.current.length) : RULE_TEXT.page(page.confirmed.length, page.current.length));
+    const error62 = `${lead} ${parts.join(" ")}`;
+    const answer = { error: error62, tool: "dream_decide_rule", affects: page.lines };
+    const carry = asked2.carry ?? cut.answer.carry;
+    if (carry !== void 0) answer.carry = carry;
+    answer.page = { confirmed: page.confirmed.length, total: page.current.length };
+    return { content: [{ type: "text", text: JSON.stringify(answer) }], isError: true };
+  };
+  const pageQuestion = (cut) => {
+    const ask = cut.ask;
+    return { question: ask?.error ?? cut.answer.error, ...ask?.carry === void 0 ? {} : { carry: ask.carry } };
+  };
   const applyAccepted = async (proposal, plan, confirmation) => {
     if (plan.refusal !== void 0 || plan.stop !== void 0) throw new StoreError(PROPOSAL_TEXT.failed(void 0));
     const written = [];
+    const key = pageKey(proposal.id);
     for (const step of plan.steps) {
       try {
         await writeStep(step, confirmation);
       } catch (error62) {
         const id = step.kind === "update" ? step.memory.id : step.base.memory.id;
         if (error62 instanceof StoreBusyError) return fail(halfwayOrRefused(written, PROPOSAL_TEXT.stepBusy(shortId(id)), step, proposal));
+        if (error62 instanceof RuleRefusedError) {
+          const found = pageOfRefusal(error62, proposal.id, error62.answer.affects ?? [], confirmation);
+          if (found !== void 0) {
+            const answer = pageAnswer(error62, found, lastPages.get(key), pageQuestion(error62));
+            lastPages.set(key, digestOf(found.page.current));
+            if (written.length === 0) {
+              const complete = found.added && found.page.confirmed.length === found.page.current.length;
+              if (complete) {
+                const all = found.page.current;
+                try {
+                  await writeStep(step, { ...confirmation ?? { affects: all }, affects: all });
+                  written.push(id);
+                  continue;
+                } catch (writeError) {
+                  if (!(writeError instanceof RuleRefusedError)) throw writeError;
+                  const again = pageOfRefusal(writeError, proposal.id, writeError.answer.affects ?? [], null);
+                  if (again !== void 0) {
+                    lastPages.set(key, digestOf(again.page.current));
+                    return pageAnswer(writeError, again, lastPages.get(key), pageQuestion(writeError));
+                  }
+                  throw writeError;
+                }
+              }
+              return answer;
+            }
+            const text = answer.content[0].text;
+            const body = JSON.parse(text);
+            const withHalfway = { ...body, error: `${body.error} ${PROPOSAL_TEXT.halfway(written[0], id)}` };
+            return { content: [{ type: "text", text: JSON.stringify(withHalfway) }], isError: true };
+          }
+        }
         const rule = ruleAnswer(error62);
         if (rule !== void 0) {
           if (written.length === 0) return rule;
@@ -52064,7 +52269,8 @@ ${TRACK_LOST_LINE}`;
     const second = step.kind === "update" ? step.memory.id : step.base.memory.id;
     return `${refused} ${PROPOSAL_TEXT.halfway(first, second)} (proposal ${proposal.id})`;
   };
-  const decideCall = async (args2, confirmation) => {
+  const decideCall = (args2, confirmation) => onAcceptChain(() => decideWork(args2, confirmation));
+  const decideWork = async (args2, confirmation) => {
     const loaded = await listed3();
     const { judged } = judgeAll(loaded, await seen());
     const found = judged.flatMap((one) => one.state === "not-here" ? [] : [one]).find((one) => one.id === args2.id);
@@ -52083,7 +52289,7 @@ ${TRACK_LOST_LINE}`;
       plan = verdict.plan;
     } else plan = args2.decision === "accept" ? await planOfAccept(proposal) : void 0;
     if (plan?.stop !== void 0) return fail(plan.stop);
-    if (plan?.refusal !== void 0) return fail(refusalText(plan.refusal));
+    if (plan?.refusal !== void 0) return fail(refusalText(plan.refusal, proposal, found.state !== "accepted"));
     const carried = confirmation?.carried ?? [];
     if (carried.length > 0 && plan?.steps?.some((step) => step.kind === "remove") === true) {
       return ruleAnswer(new RuleRefusedError({ error: RULE_TEXT.textOnDelete(carried, "dream_decide_rule"), tool: "dream_decide_rule" }));
@@ -52101,9 +52307,13 @@ ${TRACK_LOST_LINE}`;
     const outcome = plan === void 0 ? void 0 : await applyAccepted(proposal, plan, confirmation);
     return outcome !== void 0 ? outcome : ok({ decided: { id: found.id, decision: args2.decision, applied: true } });
   };
-  const refusalText = (stop) => {
+  const refusalText = (stop, proposal, waiting) => {
     const { reason } = stop;
-    return PROPOSAL_TEXT.refused[reason]("id" in stop ? stop.id : "", "held" in stop ? stop.held : void 0, reason === "twin" ? stop.covered : void 0);
+    if ("id" in stop && countedRest(proposal, stop, visibleScopes(deps.session))) {
+      const { reason: carried } = stop;
+      return PROPOSAL_TEXT.refused.counted[carried](waiting);
+    }
+    return PROPOSAL_TEXT.refused.named[reason]("id" in stop ? stop.id : "", "held" in stop ? stop.held : void 0, reason === "twin" ? stop.covered : void 0);
   };
   const planOfAccept = async (proposal, given2) => {
     const ids = idsOf3(proposal);
@@ -52119,7 +52329,7 @@ ${TRACK_LOST_LINE}`;
     for (const problem of loaded.problems) {
       if (problem.id === void 0 || problem.copy === true) continue;
       const records2 = await reader.recordsOf(problem.id);
-      if (records2.some((one) => sameScope(one.scope, USER))) userUnread.push(problem.id);
+      if (records2.some((one) => sameScope(one.scope, USER))) userUnread.push(problem);
     }
     const plan = planApply(proposal, records, { visible: visibleScopes(deps.session), stamp: now().toISOString(), userScope, userUnread });
     if (plan.refusal !== void 0) return plan;

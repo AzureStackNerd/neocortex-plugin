@@ -156,11 +156,13 @@ its budget on their own, and go on with the next. A change declined in this walk
   offer with its cost and where its memory still arrives in one reply. That one answer then stands for exactly the
   offers shown; the writes still go one at a time, each with its own checks, and a refusal stops that offer only.
 - **A refused write.** When NeoCortex refuses a write, or answers with a `next` step, say why in plain words and offer
-  the way out it names: the record to repair or keep, to reject the proposal or keep both, to retire this copy instead,
-  or to accept again to finish a write made in part. A memory another session is writing: try again. A memory changed
-  since its offer: offer it again on its new text. A write that would change which rules load is refused and names
-  its twin: `dream_decide_rule` for an accept, `update_rule` for a move or rewrite, which Claude Code asks the user to
-  confirm with what it affects; on decline nothing changes and a proposal still waits.
+  the way out it names: the record to repair or keep, that a memory was written by a newer NeoCortex and NeoCortex on
+  this machine has to be updated first, that a memory the proposal counts in another place changed or cannot be read,
+  to reject the proposal or keep both, to retire this copy instead, or to accept again to finish a write made in part. A
+  memory another session is writing: try again. A memory this session can read that changed since its offer: offer it
+  again on its new text. A write that would change which rules load is refused and names its twin: `dream_decide_rule`
+  for an accept, `update_rule` for a move or rewrite, which Claude Code asks the user to confirm with what it affects;
+  on decline nothing changes and a proposal still waits.
 - **The end.** When every offer is answered, or the user stops, call `dream_report` again and say, per memory, what
   changed and what did not, and whether the start now fits its budget or by how much it is over. What was not answered
   is unchanged and comes again with the next `/neocortex:dreamer`.
