@@ -662,9 +662,8 @@ These are open and will be fixed in a later version:
 - A session start that meets another session rewriting this place's record waits up to a quarter of a second for it;
   if the rewrite takes longer, that start shows the place without its context labels, as a first visit. The next start
   finds them.
-- While a memory moves between scopes, a load can rarely report it as a second copy ("same id as a memory in another
-  folder"). It is the same memory, and deleting either one deletes it; a delete keeps it in the deleted area, where you
-  can restore it by hand.
+- A load that meets a real second copy of one memory while one of its two records is being rewritten (an update by
+  another session, or your sync tool) reports that copy at the next load, not at that one (#353).
 - While another session moves a memory between scopes, moving that same memory can rarely be refused: "cannot move
   memory `<id>` to `<scope>`: it has another record in `<place>`; nothing was changed", and then it asks which record to
   keep. In this race both records are the same memory, so do not delete either; try the move again.

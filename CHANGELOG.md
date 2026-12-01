@@ -2,6 +2,13 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.11 - 2026-12-01
+
+- A memory that another session moves between your project and your user scope no longer shows up as a second copy
+  of itself in a session that loads at that moment, also when it moves there and back within that load. A real second
+  copy is still reported; when one of its records is being rewritten while a load reads it, the next load reports it
+  (#353).
+
 ## 0.16.10 - 2026-12-01
 
 - A Dreamer accept that changes more rules than one confirmation can list is now shown and confirmed a page at a

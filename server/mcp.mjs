@@ -46305,7 +46305,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "0.16.10",
+  version: "0.16.11",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -54481,6 +54481,7 @@ var FileStore = class {
   copySeams;
   clock;
   statListed;
+  lookListed;
   readPlaceListed;
   /**
    * Per folder, what loads with reuse kept of each record by its listed name (#456). A load without reuse neither
@@ -54507,6 +54508,7 @@ var FileStore = class {
     this.copySeams = { linkFile: options.linkFile, renameFile: options.renameFile };
     this.clock = options.clock ?? Date.now;
     this.statListed = options.statListed ?? ((path) => stat4(path, { bigint: true }));
+    this.lookListed = options.lookListed ?? ((path) => lstat(path, { bigint: true }));
     this.readPlaceListed = options.readPlaceListed ?? ((path) => readFile4(path, "utf8"));
   }
   get location() {
@@ -55001,6 +55003,11 @@ var FileStore = class {
    * reported; a scope move in flight, which leaves the same two records and is not a copy to report (S2, S3); or a real
    * second copy, reported as before (S7, S8). Pushed whole, never field by field: a load problem's fields are read to
    * print in src/memory.ts alone (#319).
+   *
+   * Since #353 a copy is reported only while both records still hold the exact files the load read: each read path took
+   * the identity of a record before reading it, and the decision takes it again through the same seam. A record read,
+   * moved away and written back while this load ran leaves no copy to report (S1, S2, S3, S17), and a real copy one of
+   * whose records is rewritten after its read is reported by the next load (S9, S14, P3(a)).
    */
   async assemble(folder, listed3, result, held) {
     for (const one of listed3) {
@@ -55016,7 +55023,7 @@ var FileStore = class {
       }
       const earlier = held.get(id);
       if (earlier === void 0) {
-        held.set(id, { at: result.memories.length, path: join5(folder, name) });
+        held.set(id, { at: result.memories.length, path: join5(folder, name), identity: one.identity, look: one.look });
         result.memories.push(read2.stored);
         continue;
       }
@@ -55027,12 +55034,27 @@ var FileStore = class {
         if (isNotFound(error62)) stillThere = false;
       }
       if (!stillThere) {
-        held.set(id, { at: earlier.at, path: join5(folder, name) });
+        held.set(id, { at: earlier.at, path: join5(folder, name), identity: one.identity, look: one.look });
         result.memories[earlier.at] = read2.stored;
         continue;
       }
       if (await this.moveInProgress(id) === "yes") continue;
-      result.problems.push({ file: file2, id, copy: true, reason: "same id as a memory in another folder (an unfinished scope move?); keep one" });
+      const hNow = earlier.look === void 0 ? { state: "unknown" } : await earlier.look(earlier.path);
+      if (hNow.state === "gone") {
+        held.set(id, { at: earlier.at, path: join5(folder, name), identity: one.identity, look: one.look });
+        result.memories[earlier.at] = read2.stored;
+        continue;
+      }
+      const sNow = one.look === void 0 ? { state: "unknown" } : await one.look(join5(folder, name));
+      if (sNow.state === "gone") continue;
+      if (hNow.state === "unknown" || sNow.state === "unknown" || earlier.identity === void 0 || one.identity === void 0) {
+        result.problems.push({ file: file2, id, copy: true, reason: "same id as a memory in another folder (an unfinished scope move?); keep one" });
+        continue;
+      }
+      if (sameStat(earlier.identity, hNow.stat) && sameStat(one.identity, sNow.stat)) {
+        result.problems.push({ file: file2, id, copy: true, reason: "same id as a memory in another folder (an unfinished scope move?); keep one" });
+        continue;
+      }
     }
   }
   /**
@@ -55136,17 +55158,25 @@ var FileStore = class {
     const records = listed3.filter((one) => one.notAnId === void 0);
     const reads = reuse ? await this.reused(folder, records, scope) : await this.readAll(folder, records, scope);
     let at = 0;
-    return listed3.map((one) => one.notAnId !== void 0 ? one : { ...one, read: reads[at++] });
+    return listed3.map((one) => one.notAnId !== void 0 ? one : { ...one, read: reads[at]?.read, identity: reads[at]?.identity, look: reads[at++]?.look });
   }
   /**
    * What each record reads as, in the order given. Several records are read at a time (LOAD_CONCURRENCY): on a synced
    * folder each read costs a round trip, so reading one at a time is what made a load wait. The reads never decide the
-   * answer's order; the caller's walk does.
+   * answer's order; the caller's walk does. Since #353 each record is also looked at once, before its read, through
+   * `lookListed`: the identity the copy decision compares, and the look it takes again through the same seam. A look
+   * that fails any way gives no identity, and the record is read as before (S15: an unknown identity reports, never
+   * answers "no copy"); a record gone at its read is none, as today (#352).
    */
   async readAll(folder, records, scope) {
+    const look = (path) => lookAt(this.lookListed, path);
+    const looks = await Promise.all(records.map((one) => look(join5(folder, one.name))));
     const reads = await this.readMany(records.map((one) => join5(folder, one.name)));
     const out = [];
-    for (const [n, { name, file: file2, id }] of records.entries()) out.push(await this.settle(reads[n], join5(folder, name), file2, scope, id));
+    for (const [n, { name, file: file2, id }] of records.entries()) {
+      const seen = looks[n];
+      out.push({ read: await this.settle(reads[n], join5(folder, name), file2, scope, id), identity: seen.state === "there" ? seen.stat : void 0, look });
+    }
     return out;
   }
   /**
@@ -55160,6 +55190,7 @@ var FileStore = class {
   async reused(folder, records, scope) {
     const before = this.kept.get(folder);
     const settledBefore = (BigInt(Math.floor(this.clock())) - BigInt(SETTLED_MS)) * 1000000n;
+    const look = (path) => lookAt(this.statListed, path);
     const stats = await Promise.all(
       records.map(
         (one) => this.statListed(join5(folder, one.name)).then(
@@ -55175,7 +55206,7 @@ var FileStore = class {
       const found = stats[n];
       const kept = found === void 0 ? void 0 : before?.get(one.name);
       if (kept !== void 0 && found !== void 0 && sameStat(kept.stat, found)) {
-        out[n] = kept.outcome;
+        out[n] = { read: kept.outcome, identity: kept.stat, look };
         next.set(one.name, kept);
       } else toRead.push(n);
     }
@@ -55183,8 +55214,8 @@ var FileStore = class {
     for (const [k, n] of toRead.entries()) {
       const { name, file: file2, id } = records[n];
       const outcome = frozen(await this.settle(reads[k], join5(folder, name), file2, scope, id));
-      out[n] = outcome;
       const found = stats[n];
+      out[n] = { read: outcome, identity: found, look };
       if (found !== void 0 && outcome !== void 0 && fromBytes(outcome) && found.ctimeNs < settledBefore && found.mtimeNs < settledBefore) {
         next.set(name, { stat: found, outcome });
       }
@@ -55898,6 +55929,13 @@ function isNotFound(error62) {
 }
 function sameStat(a, b) {
   return a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino;
+}
+async function lookAt(look, path) {
+  try {
+    return { state: "there", stat: await look(path) };
+  } catch (error62) {
+    return isNotFound(error62) ? { state: "gone" } : { state: "unknown" };
+  }
 }
 function fromBytes(outcome) {
   return "stored" in outcome || outcome.problem.text !== void 0;

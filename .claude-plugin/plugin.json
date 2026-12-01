@@ -23,8 +23,8 @@
       }
     }
   },
-  "version": "0.16.10",
+  "version": "0.16.11",
   "metadata": {
-    "sourceCommit": "50fce2cb2965709b56fff7b302384ec219515852"
+    "sourceCommit": "6fd8006ed6a5c333f882651e65ff4883b9b013c8"
   }
 }
