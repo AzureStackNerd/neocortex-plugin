@@ -36783,8 +36783,9 @@ var frontmatterSchema = external_exports.strictObject({
   // #485, format 2.4: the mark about Claude's reply, a top-level field of its own; a hand-edited phrase that cannot be
   // matched still loads and is skipped by the matcher (S50).
   reply: replyMarkSchema.optional(),
-  // #474, format 2.5: the trail of earlier wordings, oldest first. Not judged the way a save's own text is (#322,
-  // #345): a stored one loads and shows through shownText, as every other stored text does.
+  // #474, format 2.5: the trail of earlier wordings, oldest first. Not judged the way a save's own text is (#322),
+  // #345): a stored one loads and is shown, an earlier title and summary through shownText as the current ones are, an
+  // earlier why and body as stored as the current ones are (#506).
   trail: external_exports.array(trailEntrySchema).optional(),
   // #528, format 2.6: the user's choice that a call mark's rule is read before the call runs, a top-level field of its
   // own. Read as a plain boolean, not as `true` alone, so a hand-edited `false` still loads (#322, #345); only `true`
@@ -46305,7 +46306,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "0.16.11",
+  version: "0.16.12",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -54106,8 +54107,8 @@ function shownEntry(entry, wording, whole2) {
     changed: entry.changed,
     ...title === void 0 ? {} : { title: shownText(title) },
     ...summary === void 0 ? {} : { summary: shownText(summary) },
-    ...why === void 0 ? {} : { why: shownText(why) },
-    ...body === void 0 ? {} : whole2 ? { body: shownText(body) } : { bodyCharacters: body.length }
+    ...why === void 0 ? {} : { why },
+    ...body === void 0 ? {} : whole2 ? { body } : { bodyCharacters: body.length }
   };
 }
 function shownTrail(memory) {

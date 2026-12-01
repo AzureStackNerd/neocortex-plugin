@@ -2,6 +2,12 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.12 - 2026-12-01
+
+- An earlier wording of a memory now reads as it was written. `get_memory` showed every line break in an earlier why
+  or body as U+FFFD, while the current why and body in the same answer kept theirs; an earlier title and summary keep
+  the stand-in they were already shown through, since a line break in a one-line field could forge a line (#506).
+
 ## 0.16.11 - 2026-12-01
 
 - A memory that another session moves between your project and your user scope no longer shows up as a second copy
