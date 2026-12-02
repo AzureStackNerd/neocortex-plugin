@@ -2,6 +2,14 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.14 - 2026-12-02
+
+- Internal: before it writes a release, the release script now updates the previous release to this one, served on
+  the releasing machine, with the same `claude plugin update` command users run, and refuses the release unless the
+  plugin ends on the new commit, enabled, its memory server connected to the same memory folder, a memory the previous
+  release saved still arriving, and its session-start hooks finishing without error (#535). Nothing a user of the
+  plugin notices.
+
 ## 0.16.13 - 2026-12-02
 
 - One repository now gets one place, also when you clone it through an SSH host alias (`git@github-work:...`) or a
