@@ -2,6 +2,14 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.0.0 - 2026-12-02
+
+- The first stable release, after a feature freeze in which only bug fixes and release checks went in (0.16.5 to
+  0.16.14). The memory file format, the tool names and the moments at which memories arrive are those of 0.16.14.
+- Both READMEs now say that a memory moved between user and project scope on another machine of a synced memory folder
+  can be missing here for a while, or stand here twice with a "keep one" notice until the sync tool has removed the old
+  copy; wait for the sync tool instead of keeping one (#539).
+
 ## 0.16.14 - 2026-12-02
 
 - Internal: before it writes a release, the release script now updates the previous release to this one, served on

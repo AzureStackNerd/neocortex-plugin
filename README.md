@@ -32,7 +32,12 @@ code bundled into the server.
    a local folder that does not sync keeps them on this machine only, and another machine then has memories of its
    own. When two machines change the same memory before the sync tool has carried the first change across, both
    versions survive only if the sync tool keeps a conflict copy, which NeoCortex then reports; otherwise one change is
-   lost, and NeoCortex cannot see that.
+   lost, and NeoCortex cannot see that. A memory moved between user and project scope on another machine can be
+   missing here for a while, until the sync tool has brought the moved copy; and it can stand here twice for a while,
+   until the tool has removed the old copy, in which case a load reports the two records of one memory as a second
+   copy and asks you to keep one. Wait for the sync tool instead: that notice goes away by itself once the old copy is
+   removed, and keeping one before that can delete the copy the move wrote. NeoCortex has measured no sync tool's
+   timing.
 
 2. In a terminal, add the marketplace and install the plugin, with the full path of that folder as its option
    `memory_folder`. In PowerShell:
