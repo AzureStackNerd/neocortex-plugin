@@ -17,7 +17,11 @@ code bundled into the server.
   shims ... can't be spawned without a shell" (<https://code.claude.com/docs/en/hooks>). On Windows, `where.exe node`
   must list a `node.exe`.
 - git on your `PATH`. In a repository NeoCortex reads the `origin` remote to know which project's memories belong
-  there, and its server does not start in a repository where git cannot run.
+  there, and its server does not start in a repository where git cannot run. ssh is optional: it is asked once for an
+  ssh remote, to turn an SSH host alias into its real host, and without it the alias's own key is used and the start
+  says so. A repository whose remote gave it another key before that resolving, through an alias or a host a service
+  documents for SSH, is told at each start how many memories wait under that old place and which one-time command
+  brings them here.
 - Access to the public GitHub repository `AzureStackNerd/neocortex-plugin`, which needs no GitHub account or
   credentials.
 
@@ -652,9 +656,11 @@ that bypasses the tools.
 
 These are open and will be fixed in a later version:
 
-- A repository cloned through an SSH host alias on one machine, such as a `Host github-work` entry in
-  `~/.ssh/config`, and directly on another gets a different project key on each, so each machine sees only its own
-  project memories for it.
+- A machine whose ssh config cannot be read, or that has no ssh, keeps a repository cloned through an SSH host alias
+  under the alias's own key, so it sees only its own project memories for it; the session start names that in its
+  Notices. What such a clone already holds under the alias's key comes back by the one-time `move-old-place-memories`
+  command that the start of a clone with an old place prints: on a machine that resolves the alias to its real host,
+  so that the same clone has that old place.
 - Versions up to 0.4.0 left an empty folder in `.neocortex/locks` in your home folder for every memory folder they
   wrote to. They hold no memories; you can delete the empty ones.
 - A memory moved three times within one load (a few milliseconds) can be missing from that one load's answer; the next

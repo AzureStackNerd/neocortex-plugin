@@ -36622,13 +36622,20 @@ var placeInputSchema = external_exports.discriminatedUnion("kind", [
   // The message never echoes the key, which can hold any character but a control character.
   external_exports.strictObject({ kind: external_exports.literal("folder"), key: external_exports.string().regex(FOLDER_KEY_RE, "invalid folder key") })
 ]);
-function sessionFor(projectKey, place) {
+function sessionFor(projectKey, place, unresolvedHost, oldPlaceKey3) {
   const parsed = sessionSchema.safeParse({ project: projectKey });
   if (!parsed.success) throw new Error(`invalid project key ${projectKey}`);
   const key = parseProjectKey(parsed.data.project);
   const where = placeInputSchema.safeParse(place);
   if (!where.success) throw new Error(`invalid place for project ${key}: ${issueMessages(where.error.issues).join("; ")}`);
-  const sessionPlace = where.data.kind === "project" ? { kind: "project", key, organisation: where.data.organisation, repo: where.data.repo ?? null } : { kind: "folder", key: parseFolderKey(where.data.key) };
+  const sessionPlace = where.data.kind === "project" ? {
+    kind: "project",
+    key,
+    organisation: where.data.organisation,
+    repo: where.data.repo ?? null,
+    ...unresolvedHost === void 0 ? {} : { unresolvedHost },
+    ...oldPlaceKey3 === void 0 ? {} : { oldPlaceKey: oldPlaceKey3 }
+  } : { kind: "folder", key: parseFolderKey(where.data.key) };
   return Object.freeze({ user: USER, project: projectScope(key), place: Object.freeze(sessionPlace) });
 }
 function visibleScopes(session) {
@@ -37474,28 +37481,69 @@ function isMapping(value) {
 }
 
 // src/project.ts
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 var AZURE_SSH_HOSTS = /* @__PURE__ */ new Set(["ssh.dev.azure.com", "vs-ssh.visualstudio.com"]);
 var VISUALSTUDIO_SUFFIX = ".visualstudio.com";
-function normalizeRemoteUrl(url2) {
-  const parts = splitRemote(url2.trim());
-  if (parts === null) return null;
-  let host = parts.host.toLowerCase();
+var SSH_SCHEMES = /* @__PURE__ */ new Set(["ssh", "git+ssh", "ssh+git"]);
+var SERVICE_SSH_HOSTS = /* @__PURE__ */ new Map([
+  // <https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port>
+  ["ssh.github.com", "github.com"],
+  // <https://docs.gitlab.com/user/gitlab_com/>
+  ["altssh.gitlab.com", "gitlab.com"]
+]);
+function resolveSshHost(host, options = {}) {
+  const written = host.trim().toLowerCase();
+  const args2 = ["-G", ...options.configFile === void 0 ? [] : ["-F", options.configFile], "--", written];
+  const result = (options.run ?? runSsh)(args2);
+  if (result.error !== void 0 || result.status !== 0) return { host: written, how: "unresolved" };
+  const answer = /^hostname[ \t]*(.*)$/m.exec(result.stdout)?.[1].trim().toLowerCase() ?? "";
+  if (answer === "" || /\s/.test(answer)) return { host: written, how: "unresolved" };
+  return { host: answer, how: answer === written ? "plain" : "config" };
+}
+function localDrivePath(url2, platform = process.platform) {
+  return platform === "win32" && /^[a-z]:/i.test(url2);
+}
+function sshShaped(parts, url2, platform) {
+  return (parts.scheme === null || SSH_SCHEMES.has(parts.scheme)) && !localDrivePath(url2, platform);
+}
+function hostOf(parts, resolve5) {
+  const written = parts.host.toLowerCase().replace(/:\d*$/, "");
+  const resolved = (resolve5 === void 0 ? written : resolve5(written).host).toLowerCase();
+  return SERVICE_SSH_HOSTS.get(resolved) ?? resolved;
+}
+function normalizedRemote(parts, host) {
+  let place = host;
   let segments = safeDecode3(parts.path).toLowerCase().split("/").filter((segment) => segment !== "");
   if (segments.length > 0) segments[segments.length - 1] = segments[segments.length - 1].replace(/\.git$/, "");
-  if (AZURE_SSH_HOSTS.has(host) && segments[0] === "v3") {
-    host = "dev.azure.com";
+  if (AZURE_SSH_HOSTS.has(place) && segments[0] === "v3") {
+    place = "dev.azure.com";
     segments = segments.slice(1);
-  } else if (host.endsWith(VISUALSTUDIO_SUFFIX)) {
-    segments = [host.slice(0, -VISUALSTUDIO_SUFFIX.length), ...segments.filter((s) => s !== "defaultcollection")];
-    host = "dev.azure.com";
+  } else if (place.endsWith(VISUALSTUDIO_SUFFIX)) {
+    segments = [place.slice(0, -VISUALSTUDIO_SUFFIX.length), ...segments.filter((s) => s !== "defaultcollection")];
+    place = "dev.azure.com";
   }
-  if (host === "dev.azure.com") segments = segments.filter((segment) => segment !== "_git");
+  if (place === "dev.azure.com") segments = segments.filter((segment) => segment !== "_git");
   segments = segments.filter((segment) => segment !== "");
-  return segments.length === 0 ? null : [host, ...segments].join("/");
+  return segments.length === 0 ? null : [place, ...segments].join("/");
+}
+function normalizeRemoteUrl(url2, resolve5, platform = process.platform) {
+  const parts = splitRemote(url2.trim());
+  if (parts === null) return null;
+  return normalizedRemote(parts, hostOf(parts, sshShaped(parts, url2.trim(), platform) ? resolve5 : void 0));
+}
+function oldPlaceKey(remote, resolve5, platform = process.platform) {
+  const url2 = remote.trim();
+  const parts = splitRemote(url2);
+  if (parts === null) return null;
+  const session = normalizedRemote(parts, hostOf(parts, sshShaped(parts, url2, platform) ? resolve5 : void 0));
+  if (session === null) return null;
+  const before = normalizedRemote(parts, parts.host.toLowerCase());
+  if (before === null) return null;
+  const old = toKey(before);
+  return old === toKey(session) ? null : old;
 }
 function toKey(value) {
   const key = slugOf(value).replace(/^[._]+/, "");
@@ -37529,23 +37577,42 @@ function realFolder(dir) {
   if (!statSync(real).isDirectory()) throw new Error(`cannot resolve the folder ${JSON.stringify(dir)} (ENOTDIR)`);
   return real;
 }
-function organisationOf(normalizedRemote) {
-  const segments = normalizedRemote.split("/");
+function organisationOf(normalizedRemote2) {
+  const segments = normalizedRemote2.split("/");
   const organisation = segments.length >= 3 ? segments[1] : "";
   return ORGANISATION_RE.test(organisation) ? organisation : null;
 }
-function repoOf(normalizedRemote) {
-  const segments = normalizedRemote.split("/");
+function repoOf(normalizedRemote2) {
+  const segments = normalizedRemote2.split("/");
   const repo = segments.length >= 3 ? segments[segments.length - 1] : "";
   return REPO_RE.test(repo) ? repo : null;
 }
-function identifyDir(dir) {
+var SSH_CONFIG_ENV = "NEOCORTEX_SSH_CONFIG";
+function identifyOptionsFromEnv(env) {
+  const configFile = env[SSH_CONFIG_ENV]?.trim() || void 0;
+  return configFile === void 0 ? {} : { ssh: { configFile } };
+}
+function identifyDir(dir, options = {}) {
   const remote = readOriginUrl(dir);
-  const normalized = remote === null ? null : normalizeRemoteUrl(remote);
-  if (normalized !== null) {
+  const platform = options.platform ?? process.platform;
+  let unresolved;
+  const answers = /* @__PURE__ */ new Map();
+  const resolve5 = (host) => {
+    const known = answers.get(host);
+    if (known !== void 0) return known;
+    const answer = resolveSshHost(host, options.ssh ?? {});
+    answers.set(host, answer);
+    if (answer.how === "unresolved") unresolved = answer.host;
+    return answer;
+  };
+  const normalized = remote === null ? null : normalizeRemoteUrl(remote, resolve5, platform);
+  if (remote !== null && normalized !== null) {
+    const old = oldPlaceKey(remote, resolve5, platform);
     return {
       projectKey: toKey(normalized),
-      place: { kind: "project", organisation: organisationOf(normalized), repo: repoOf(normalized) }
+      place: { kind: "project", organisation: organisationOf(normalized), repo: repoOf(normalized) },
+      ...unresolved === void 0 ? {} : { unresolvedHost: unresolved },
+      ...old === null ? {} : { oldPlaceKey: old }
     };
   }
   const folder = folderKeyOf(realFolder(dir));
@@ -37616,10 +37683,19 @@ function splitRemote(url2) {
     if (slash <= 0) return null;
     const authority = rest.slice(0, slash);
     const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
-    return { host, path: rest.slice(slash + 1) };
+    return { scheme: scheme[0].slice(0, -3).toLowerCase(), host, path: rest.slice(slash + 1) };
   }
   const scp = /^(?:[^@/]+@)?([^:/]+):(.+)$/.exec(url2);
-  return scp === null ? null : { host: scp[1], path: scp[2] };
+  return scp === null ? null : { scheme: null, host: scp[1], path: scp[2] };
+}
+function runSsh(args2) {
+  const result = spawnSync("ssh", [...args2], { encoding: "utf8", timeout: 5e3, windowsHide: true });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    ...result.error === void 0 ? {} : { error: result.error }
+  };
 }
 function safeDecode3(value) {
   try {
@@ -37828,6 +37904,7 @@ function setValue(value) {
 // src/folder-move.ts
 import { resolve as resolve3 } from "node:path";
 var FOLDER_PREFIX = "local_";
+var DELETED_COPY_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\.\d+)?\.md$/;
 async function moveFolderMemories(store2, oldKey, folderPath, apply) {
   const lines = [];
   const done = async (exitCode, target2) => {
@@ -37857,6 +37934,10 @@ async function moveFolderMemories(store2, oldKey, folderPath, apply) {
   }
   const nameKey = nameKeyOf(resolve3(folderPath));
   if (oldKey !== nameKey) lines.push(`note: the name key of this folder is ${nameKey}`);
+  const moved = await moveKey(store2, lines, oldKey, target, apply);
+  return done(moved, target);
+}
+async function moveKey(store2, lines, oldKey, target, apply) {
   const from = projectScope(parseProjectKey(oldKey));
   const { memories, problems } = await store2.load([from]);
   lines.push(`${oldKey}: ${count(memories.length, "memory", "memories")}, ${count(problems.length, "load problem", "load problems")}`);
@@ -37864,31 +37945,150 @@ async function moveFolderMemories(store2, oldKey, folderPath, apply) {
   for (const { record: record2, reason } of problems.map(shownProblem)) lines.push(`  problem ${record2}: ${reason}`);
   if (!apply) {
     lines.push("Nothing was moved. Check the list and the target, then run the same command with --apply.");
-    return done(0, target);
+    return 0;
   }
   if (problems.length > 0) {
     const one = problems.length === 1;
     lines.push(
       `refused: ${oldKey} has ${count(problems.length, "record that does", "records that do")} not load; repair or remove ${one ? "it" : "them"} first, so the whole key moves`
     );
-    return done(1, target);
+    return 1;
   }
   if (memories.length === 0) {
     lines.push("nothing to move");
-    return done(0, target);
+    return 0;
   }
-  const to = projectScope(target);
   let moved = 0;
   for (const stored of memories) {
     try {
-      await store2.update({ ...stored.memory, scope: to }, stored);
+      await store2.update({ ...stored.memory, scope: projectScope(target) }, stored);
       moved += 1;
     } catch (error62) {
       lines.push(`not moved ${shortId(stored.memory.id)} ${shownText(stored.memory.title)}: ${messageOf(error62)}`);
     }
   }
   lines.push(`moved ${moved} of ${count(memories.length, "memory", "memories")} from ${oldKey} to ${target}`);
-  return done(moved === memories.length ? 0 : 1, target);
+  return moved === memories.length ? 0 : 1;
+}
+async function moveOldPlaceMemories(store2, inputs, oldKey, key, apply) {
+  const lines = [];
+  const report = (exitCode) => ({ lines, exitCode });
+  const session = inputs.session;
+  const own2 = session.project.key;
+  if (key !== own2) {
+    lines.push(`refused: this clone's key is ${own2}, not ${key}; nothing was moved`);
+    return report(1);
+  }
+  const here = session.place.oldPlaceKey;
+  if (here === void 0 || here !== oldKey) {
+    lines.push(`refused: this clone's old place is ${here ?? "none, its remote gave the same key both ways"}, not ${oldKey}; nothing was moved`);
+    return report(1);
+  }
+  if (!PROJECT_KEY_RE.test(oldKey)) {
+    lines.push(`refused: ${JSON.stringify(oldKey)} is not a project key; nothing was moved`);
+    return report(1);
+  }
+  const target = parseProjectKey(own2);
+  let failed = false;
+  const others = [];
+  for (const area of ["deleted", "previous"]) {
+    let files;
+    try {
+      files = await store2.areaFiles(area, oldKey, own2);
+    } catch (error62) {
+      lines.push(`refused: could not list the old place's ${area} area (${messageOf(error62)}); nothing was moved`);
+      return report(1);
+    }
+    let moved = 0;
+    for (const file2 of files) {
+      const id = DELETED_COPY_RE.exec(file2.name)?.[1] ?? "";
+      if (!UUID_RE.test(id)) {
+        others.push(file2.path);
+        continue;
+      }
+      if (!apply) continue;
+      try {
+        await store2.moveAreaFile(file2.path, file2.folder, id);
+        moved += 1;
+      } catch (error62) {
+        failed = true;
+        lines.push(`not moved ${shownText(file2.path)}: ${messageOf(error62)}`);
+      }
+    }
+    if (files.length > 0) {
+      lines.push(
+        apply ? `${area}: moved ${moved} of ${count(files.length, "file", "files")} to ${own2}` : `${area}: ${count(files.length, "file", "files")} wait here`
+      );
+    }
+  }
+  if (others.length > 0) lines.push(`${count(others.length, "other file", "other files")} left in the old place's deleted and previous areas, not memory files and not moved: ${others.map(shownText).join(", ")}`);
+  if (await moveLabels(store2, lines, oldKey, session, apply) === "failed") failed = true;
+  if (await moveKey(store2, lines, oldKey, target, apply) === 1) failed = true;
+  if (apply) {
+    const left = await store2.load([projectScope(parseProjectKey(oldKey))]).catch(() => void 0);
+    for (const { memory } of left?.memories ?? []) lines.push(`left in the old place: projects/${oldKey}/${memory.id}.md`);
+  }
+  if (!apply) {
+    lines.push(`nothing was moved; the store root is ${store2.location}`);
+    return report(0);
+  }
+  const anything = lines.some((line) => /^(deleted|previous): moved |moved \d|not moved |label (not )?carried: |left in the old place: /.test(line));
+  if (!anything) lines.push(`nothing to move; the store root is ${store2.location}`);
+  return report(failed ? 1 : 0);
+}
+async function moveLabels(store2, lines, oldKey, session, apply) {
+  const oldRead = await store2.readPlace({ kind: "project", key: parseProjectKey(oldKey) }).catch((error62) => ({ read: { state: "unreadable", problem: { file: oldKey, reason: messageOf(error62) } } }));
+  if (oldRead.read.state === "unreadable") {
+    const { record: record2, reason } = shownProblem(oldRead.read.problem);
+    lines.push(`not carried: the old place's record could not be read: ${record2} (${reason})`);
+    return "failed";
+  }
+  const oldLabels = oldRead.read.state === "stored" ? oldRead.read.stored.record.labels : [];
+  if (oldLabels.length === 0) return "done";
+  const targetRead = await store2.readPlace({ kind: "project", key: parseProjectKey(session.project.key) }).catch((error62) => ({ read: { state: "unreadable", problem: { file: session.project.key, reason: messageOf(error62) } } }));
+  if (targetRead.read.state === "unreadable") {
+    const { record: record2, reason } = shownProblem(targetRead.read.problem);
+    lines.push(`not carried: the labels of this place could not be read: ${record2} (${reason}); no old label was carried`);
+    for (const one of oldLabels) lines.push(`label not carried: ${one.name}`);
+    return "failed";
+  }
+  const updated = (/* @__PURE__ */ new Date()).toISOString();
+  if (targetRead.read.state === "stored") {
+    const record2 = targetRead.read.stored.record;
+    const held = new Set(record2.labels.map((one) => one.name));
+    if (record2.labels.length > 0) {
+      for (const one of oldLabels) if (!held.has(one.name)) lines.push(`label not carried: ${one.name}`);
+      return "done";
+    }
+    const labels = oldLabels.map((one) => ({ name: one.name, confirmed: one.confirmed }));
+    if (apply) {
+      try {
+        await store2.updatePlace({ ...record2, labels, updated }, targetRead.read.stored);
+      } catch (error62) {
+        lines.push(`not carried: the old place's labels could not be written to this place (${messageOf(error62)})`);
+        return "failed";
+      }
+    }
+    for (const one of labels) lines.push(apply ? `label carried: ${one.name}` : `label would be carried: ${one.name}`);
+    return "done";
+  }
+  if (apply) {
+    const place = session.place;
+    try {
+      await store2.createPlace({
+        place: { kind: "project", key: parseProjectKey(session.project.key) },
+        labels: oldLabels.map((one) => ({ name: one.name, confirmed: one.confirmed })),
+        organisation: place.organisation,
+        repo: place.repo,
+        updated
+      });
+    } catch (error62) {
+      lines.push(`not carried: this place's record could not be created with the old labels (${messageOf(error62)})`);
+      return "failed";
+    }
+  }
+  for (const one of oldLabels) lines.push(apply ? `label carried: ${one.name}` : `label would be carried: ${one.name}`);
+  return "done";
 }
 async function leftOver(store2, target) {
   const lines = [];
@@ -37957,7 +38157,7 @@ function statusShown(status) {
 
 // src/once.ts
 import { mkdir, open as open2, readFile as readFile2, rename, rm, stat as stat2, writeFile } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 var ONCE_FORMAT = 1;
 var FILE = `once.v${ONCE_FORMAT}.json`;
 var LOCK = "once.lock";
@@ -38168,7 +38368,7 @@ var FileOnce = class {
     return rows.get(session)?.has("") !== true;
   }
   path(name) {
-    return join3(this.folder, name);
+    return join4(this.folder, name);
   }
   /** The record's rows: none for a missing or damaged file, undefined for one that cannot be read. */
   async read() {
@@ -38262,7 +38462,7 @@ var FileOnce = class {
   }
 };
 function onceFolder(home) {
-  return join3(home, ".neocortex", "once");
+  return join4(home, ".neocortex", "once");
 }
 
 // src/server.ts
@@ -46306,7 +46506,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "0.16.12",
+  version: "0.16.13",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -47850,6 +48050,61 @@ function firstVisitNotice(state) {
   if (state.read.state !== "none") return "";
   return state.kind === "project" ? PLACE_TEXT.firstVisit(state.place.organisation) : PLACE_TEXT.folderFirstVisit;
 }
+var SAFE_HOST_RE = /^[a-z0-9][a-z0-9.-]{0,252}$/;
+function unresolvedNotice(place, projectKey) {
+  if (place === void 0 || place.kind !== "project") return "";
+  const host = place.place.unresolvedHost;
+  if (host === void 0) return "";
+  const named = SAFE_HOST_RE.test(host) ? `${host} ` : "this remote's host ";
+  return `NeoCortex could not ask ssh whether ${named}is an alias, so this session uses the place ${projectKey}; if it is one, the memories and labels stored under its real host do not arrive here.`;
+}
+async function oldPlaceWaiting(session, store2, places) {
+  const place = session.place;
+  if (place.kind !== "project") return void 0;
+  const oldKey = place.oldPlaceKey;
+  if (oldKey === void 0 || !PROJECT_KEY_RE.test(oldKey) || oldKey === session.project.key) return void 0;
+  const scope = projectScope(parseProjectKey(oldKey));
+  let loaded;
+  try {
+    loaded = await store2.load([scope]);
+  } catch {
+    return { kind: "unreadable", oldKey };
+  }
+  if (loaded.problems.length > 0) return { kind: "unreadable", oldKey };
+  if (loaded.memories.length > 0) return { kind: "memories", oldKey, count: loaded.memories.length };
+  try {
+    const own2 = await places.readPlace(placeRefOf(place));
+    const ownUnknown = own2.read.state === "unreadable";
+    if (own2.read.state === "stored" && own2.read.stored.record.labels.length > 0) return void 0;
+    const old = await places.readPlace({ kind: "project", key: parseProjectKey(oldKey) });
+    if (old.read.state === "unreadable") return { kind: "unreadable", oldKey };
+    if (old.read.state !== "stored" || old.read.stored.record.labels.length === 0) return void 0;
+    if (ownUnknown) return { kind: "unjudged", oldKey };
+    return { kind: "labels", oldKey, labels: old.read.stored.record.labels.map((one) => one.name) };
+  } catch {
+    return { kind: "unreadable", oldKey };
+  }
+}
+function oldPlaceShellWords(about) {
+  const ssh = about.sshConfig === void 0 ? "" : ` and ${about.sshConfig.name} to "${about.sshConfig.value}"`;
+  return `in your shell set ${about.root.name} to "${about.root.value}"${ssh} first`;
+}
+function oldPlaceNotice(waiting, about, key) {
+  const command = `node "${about.script}" move-old-place-memories ${waiting.oldKey} ${key} --apply`;
+  const shell = oldPlaceShellWords(about);
+  switch (waiting.kind) {
+    case "memories": {
+      const one = waiting.count === 1;
+      return `${waiting.count} ${one ? "memory waits" : "memories wait"} under this repository's old place ${waiting.oldKey}; run ${command} once to bring ${one ? "it" : "them"} here; ${shell}.`;
+    }
+    case "labels":
+      return `this repository's old place ${waiting.oldKey} holds the context labels ${waiting.labels.join(", ")} and no memory; run ${command} once to bring them here; ${shell}.`;
+    case "unreadable":
+      return `NeoCortex could not read what waits under this repository's old place ${waiting.oldKey}; run ${command} to see it, which names every file it cannot read; ${shell}.`;
+    case "unjudged":
+      return `NeoCortex could not read this place's context labels, so whether this repository's old place ${waiting.oldKey} holds labels to carry cannot be judged; run ${command} to see them, which names each label it did not carry; ${shell}.`;
+  }
+}
 function unsortedNotice(active, place) {
   const count2 = active.filter((m) => carriesLabel(m, UNSORTED_LABEL)).length;
   if (count2 === 0) return "";
@@ -48678,10 +48933,13 @@ function awaitingWarning(count2) {
   return words === "" ? "" : `NeoCortex: ${words}.`;
 }
 function noticeLines(input2, options, crowd) {
-  const { resolution, problems, newer, recentRules: recent } = input2;
+  const { projectKey, resolution, problems, newer, recentRules: recent } = input2;
   const lines = [];
   const warning = updateWarning(problems);
   if (warning !== "") lines.push(`- ${warning}`);
+  const unresolved = unresolvedNotice(options.place, projectKey);
+  if (unresolved !== "") lines.push(`- ${unresolved}`);
+  if (options.oldPlace !== void 0) lines.push(`- ${oldPlaceNotice(options.oldPlace.waiting, options.oldPlace.about, projectKey)}`);
   if (options.onceReset !== void 0) lines.push(`- ${onceResetNotice(options.onceReset)}`);
   const notice = newerNotice(newer);
   if (notice !== "") lines.push(`- ${notice}`);
@@ -49543,7 +49801,7 @@ function deliveryFor(command, event, input2, extra) {
   };
   switch (command) {
     case "index": {
-      const fill = indexMoment(event, input2, extra.place, extra.proposals, extra.onceReset, extra.conversation);
+      const fill = indexMoment(event, input2, extra.place, extra.proposals, extra.onceReset, extra.conversation, void 0, extra.oldPlace);
       const carried = carriesPassNotices(command, event, extra.part) === true && fill.notices !== "" ? [fill.parts[extra.part - 1] ?? `# NeoCortex \xB7 index part ${extra.part} \xB7 project ${input2.projectKey}`, fill.notices].filter((text) => text !== "").join("\n\n") : fill.parts[extra.part - 1] ?? "";
       return { text: carried, arrived: fill.arrivals[extra.part - 1] ?? [], ...extra.part === 1 ? { parts: fill.parts.length } : {} };
     }
@@ -49553,7 +49811,7 @@ function deliveryFor(command, event, input2, extra) {
       return { text: fill.parts[extra.part - 1] ?? "", arrived: fullArrivals(fill, extra.part), ...extra.part === 1 ? { parts: made } : {} };
     }
     case "startup":
-      return sessionDelivered(input2, indexOptions(command, event, extra.place, extra.proposals, extra.onceReset, extra.conversation));
+      return sessionDelivered(input2, indexOptions(command, event, extra.place, extra.proposals, extra.onceReset, extra.conversation, extra.oldPlace));
     case "subagent":
       return full(["subagent"], { problems });
     case "prompt":
@@ -49630,14 +49888,14 @@ function editOf(file2, folder) {
 function startupFull(input2) {
   return fullParts(["startup"], input2.resolution.active, input2.resolution.byId, FULL_PART_BUDGETS, { problems: input2.problems });
 }
-function indexMoment(event, input2, place, proposals, onceReset, conversation, reserve) {
-  return indexFill(
-    input2,
-    HOOK_CAP,
-    { ...indexOptions("index", event, place, proposals, onceReset, conversation ?? input2.conversation), ...reserve === true ? { reserveOnceReset: true } : {} }
-  );
+function indexMoment(event, input2, place, proposals, onceReset, conversation, reserve, oldPlace) {
+  return indexFill(input2, HOOK_CAP, {
+    ...indexOptions("index", event, place, proposals, onceReset, conversation ?? input2.conversation),
+    ...reserve === true ? { reserveOnceReset: true } : {},
+    ...oldPlace === void 0 ? {} : { oldPlace }
+  });
 }
-function indexOptions(command, event, place, proposals, onceReset, conversation) {
+function indexOptions(command, event, place, proposals, onceReset, conversation, oldPlace) {
   if (place === null) throw new Error(`the place was not read for the ${command} moment`);
   const main = event === "SessionStart";
   const parts = eventsDelivering(command, event);
@@ -49650,7 +49908,9 @@ function indexOptions(command, event, place, proposals, onceReset, conversation)
     crowded: main,
     ...onceReset === void 0 ? {} : { onceReset },
     // #468 How line 17: the conversation part 1's header names, only where a note is kept.
-    ...conversation === void 0 ? {} : { conversation }
+    ...conversation === void 0 ? {} : { conversation },
+    // #542: only a session start says what waits under the old place; the notice is part 1's and no other part reads it.
+    ...main && oldPlace !== void 0 ? { oldPlace } : {}
   };
 }
 function eventsDelivering(command, event) {
@@ -53088,6 +53348,9 @@ ${TRACK_LOST_LINE}`;
         const place = PLACE_MOMENTS.includes(moment) ? await visitPlace(deps.places, deps.session, now()) : null;
         const reuse = event !== "SessionStart";
         const { view, delivery } = await delivered(place === null ? await hereNow() : hereFrom(place.read), carriesPassNotices(moment, event, part) === true, reuse);
+        const about = deps.oldPlaceAbout;
+        const waiting = event === "SessionStart" && firstStartPart && about !== void 0 ? await oldPlaceWaiting(deps.session, reader, deps.places) : void 0;
+        const oldPlace = about === void 0 || waiting === void 0 ? void 0 : { about, waiting };
         const proposalNotice = event === "SessionStart" && PLACE_MOMENTS.includes(moment) ? await waitingNotice(view) : void 0;
         const edit = moment === "edit" ? editOf(file2, deps.placeDir) : void 0;
         const named = moment === "read" ? readOf(file2, deps.placeDir) : moment === "search" ? searchOf({ path, glob, type, pattern }, deps.placeDir) : void 0;
@@ -53146,6 +53409,7 @@ ${TRACK_LOST_LINE}`;
           prompt,
           part,
           place,
+          ...oldPlace === void 0 ? {} : { oldPlace },
           proposals: proposalNotice,
           ...edit === void 0 ? {} : { edit },
           ...read2 === void 0 ? {} : { read: read2 },
@@ -54183,7 +54447,7 @@ function message(error62) {
 
 // src/session-logs.ts
 import { readFile as readFile3, readdir as readdir2, realpath, stat as stat3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join5 } from "node:path";
 var REACH = 40;
 var SESSION_FILE_MAX = 64 * 1024 * 1024;
 var CONFIG_NOT_ABSOLUTE = "CLAUDE_CONFIG_DIR is set to a path that is not absolute, so Claude Code's session logs cannot be found";
@@ -54194,8 +54458,8 @@ var NONE_READABLE = "no session of this place could be read";
 async function folderOf(options, session) {
   if (options.configDir !== void 0 && !isAbsolute2(options.configDir)) return { folder: void 0, why: CONFIG_NOT_ABSOLUTE };
   if (options.pinnedName !== void 0) return { folder: void 0, why: SHARED_FOLDER };
-  const config2 = options.configDir ?? join4(options.home, ".claude");
-  const projects = join4(config2, "projects");
+  const config2 = options.configDir ?? join5(options.home, ".claude");
+  const projects = join5(config2, "projects");
   const names_ = [options.placeDir, await realPathOf(options.placeDir)].filter((one) => one !== void 0);
   const wanted = [...new Set(names_.map((one) => encodePath(one)))].map(wantedName);
   let names;
@@ -54211,8 +54475,8 @@ async function folderOf(options, session) {
     return { folder: void 0, why: OWN_LOG_NOT_FOUND };
   }
   for (const name of matched) {
-    const candidate = join4(projects, name);
-    const own2 = await isFile2(join4(candidate, `${session}.jsonl`));
+    const candidate = join5(projects, name);
+    const own2 = await isFile2(join5(candidate, `${session}.jsonl`));
     if (own2) return { folder: candidate };
   }
   return { folder: void 0, why: OWN_LOG_NOT_FOUND };
@@ -54242,7 +54506,7 @@ async function sessionFiles(folder, own2, reach) {
   for (const name of names) {
     const id = name.slice(0, -".jsonl".length);
     if (id === own2) continue;
-    const path = join4(folder, name);
+    const path = join5(folder, name);
     try {
       const info = await stat3(path);
       if (!info.isFile() || info.size === 0) continue;
@@ -54353,7 +54617,7 @@ async function readFileEntries(path) {
 async function sessionEntries(file2) {
   const own2 = await readFileEntries(file2.path);
   if (own2 === "unreadable") return "unreadable";
-  const subagents = join4(file2.path.slice(0, -".jsonl".length), "subagents");
+  const subagents = join5(file2.path.slice(0, -".jsonl".length), "subagents");
   let names;
   try {
     names = (await readdir2(subagents)).filter((name) => name.endsWith(".jsonl") && name.startsWith("agent-"));
@@ -54362,7 +54626,7 @@ async function sessionEntries(file2) {
   }
   const entries = [...own2];
   for (const name of names) {
-    const more = await readFileEntries(join4(subagents, name));
+    const more = await readFileEntries(join5(subagents, name));
     if (more === "unreadable") return "unreadable";
     entries.push(...more);
   }
@@ -54410,7 +54674,7 @@ import { createHash as createHash5, randomBytes, randomUUID as randomUUID3 } fro
 import { realpathSync as realpathSync2 } from "node:fs";
 import { link, lstat, mkdir as mkdir2, open as open3, readdir as readdir3, readFile as readFile4, rename as rename2, rm as rm2, rmdir, stat as stat4, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname as dirname2, join as join5, relative } from "node:path";
+import { dirname as dirname3, join as join6, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 var PLACES = PLACE_AREA;
 var BUSY_CODES = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
@@ -54445,12 +54709,12 @@ function markerOf(text) {
 function userLockBase(warn = () => {
 }, account = userInfo, home = homedir) {
   try {
-    return join5(account().homedir, ".neocortex", "locks");
+    return join6(account().homedir, ".neocortex", "locks");
   } catch (error62) {
-    let fallback = join5(tmpdir(), "neocortex-locks");
+    let fallback = join6(tmpdir(), "neocortex-locks");
     try {
       const folder = home();
-      if (folder !== "") fallback = join5(folder, ".neocortex", "locks");
+      if (folder !== "") fallback = join6(folder, ".neocortex", "locks");
     } catch {
     }
     const reason = error62 instanceof Error ? error62.message : String(error62);
@@ -54498,7 +54762,7 @@ var FileStore = class {
     this.root = root2;
     this.registry = options.registry ?? REGISTRY;
     this.placeRegistry = options.placeRegistry ?? PLACE_REGISTRY;
-    this.lockBase = options.lockBase ?? join5(tmpdir(), "neocortex-locks");
+    this.lockBase = options.lockBase ?? join6(tmpdir(), "neocortex-locks");
     this.busyBudgetMs = options.busyBudgetMs ?? 2e3;
     this.staleLockMs = options.staleLockMs ?? 1e4;
     this.maxLockMs = options.maxLockMs ?? 6e4;
@@ -54538,7 +54802,7 @@ var FileStore = class {
     const result = { memories: [], problems: [] };
     const held = /* @__PURE__ */ new Map();
     for (const [i, { parts }] of folders.entries()) {
-      await this.assemble(join5(this.root, ...parts), [...walks[i] ?? [], ...late2[i] ?? []], result, held);
+      await this.assemble(join6(this.root, ...parts), [...walks[i] ?? [], ...late2[i] ?? []], result, held);
     }
     return result;
   }
@@ -54561,12 +54825,80 @@ var FileStore = class {
     await this.assertRoot();
     let entries;
     try {
-      entries = await readdir3(join5(this.root, "projects"), { withFileTypes: true });
+      entries = await readdir3(join6(this.root, "projects"), { withFileTypes: true });
     } catch (error62) {
       if (isNotFound(error62)) return [];
       throw error62;
     }
     return entries.filter((entry) => entry.isDirectory() && PROJECT_KEY_RE.test(entry.name)).map((entry) => entry.name).sort();
+  }
+  /**
+   * Every file under oldKey in one of the two non-live areas, `deleted/` and `previous/format-<format>/` (#542): its
+   * name, its path, and the folder of the target key its same place is (`deleted/projects/<target key>/`, and the same
+   * format's folder under `previous/`). For the one-time move of an old place, not part of the MemoryStore port. A
+   * folder that is not there holds none; a folder that cannot be listed throws, so the move names it rather than read
+   * it as empty (S43).
+   */
+  async areaFiles(area, oldKey, targetKey) {
+    await this.assertRoot();
+    assertProjectKey(oldKey);
+    assertProjectKey(targetKey);
+    const bases = area === "deleted" ? ["deleted"] : (await this.previousBases()).map((format) => join6(PREVIOUS, format));
+    const found = [];
+    const temp = /* @__PURE__ */ new Set();
+    const listed3 = [];
+    for (const base of bases) {
+      const source = join6(this.root, base, "projects", oldKey);
+      let names;
+      try {
+        names = await readdir3(source);
+      } catch (error62) {
+        if (isNotFound(error62)) continue;
+        throw error62;
+      }
+      listed3.push({ base, names });
+      const lower = new Set(names.map((name) => name.toLowerCase()));
+      for (const name of names) {
+        const id = TEMP_RE.exec(name)?.[1];
+        if (id !== void 0 && UUID_RE.test(id) && !lower.has(`${id}.md`) && !await this.isStaleTemp(join6(source, name))) temp.add(`${base}/${name}`);
+      }
+    }
+    for (const { base, names } of listed3) {
+      for (const name of names.sort()) {
+        if (temp.has(`${base}/${name}`)) continue;
+        found.push({ name, path: join6(this.root, base, "projects", oldKey, name), folder: join6(this.root, base, "projects", targetKey) });
+      }
+    }
+    return found;
+  }
+  /** The format folders under `previous/` (`format-<v>`), sorted; absent holds none, one that cannot be read throws. */
+  async previousBases() {
+    let names;
+    try {
+      names = await readdir3(join6(this.root, PREVIOUS), { withFileTypes: true }).then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+    } catch (error62) {
+      if (isNotFound(error62)) return [];
+      throw error62;
+    }
+    return names.sort();
+  }
+  /**
+   * Moves one file of a non-live area out of the old key's folder into `folder` under `id` (#542), by rename and never by
+   * copy, so a record the store cannot read moves byte for byte or stays. The rename holds the id's own lock, the one a
+   * write or a delete of that memory holds, so it serialises with a session deleting the same id into `deleted/` and
+   * cannot take the name that session is writing; a name already taken in `folder` goes to the next free `<id>.2.md`,
+   * `<id>.3.md` … as a delete's copy does (#384), so neither file is replaced. A failure leaves `from` and throws. The
+   * path it moved to comes back.
+   */
+  async moveAreaFile(from, folder, id) {
+    await this.assertRoot();
+    if (!UUID_RE.test(id)) throw new StoreError(`invalid memory id ${id}`);
+    return this.withLock(id, async () => {
+      const target = await this.freeDeletedPath(folder, id);
+      await mkdir2(folder, { recursive: true });
+      await this.retryWhileBusy(id, () => rename2(from, target));
+      return target;
+    });
   }
   /** The user, then each project folder by key, whose live area holds a record (MemoryStore.scopes); every scope is readable here. */
   async scopes() {
@@ -54579,7 +54911,7 @@ var FileStore = class {
   async holdsRecord(parts) {
     let names;
     try {
-      names = await readdir3(join5(this.root, ...parts));
+      names = await readdir3(join6(this.root, ...parts));
     } catch (error62) {
       if (isNotFound(error62)) return false;
       throw error62;
@@ -54595,7 +54927,7 @@ var FileStore = class {
   async sweep() {
     await this.assertRoot();
     const current = currentOf(this.registry);
-    const markerBefore = markerOf(await this.readIfPresent(join5(this.root, MARKER_FILE)).catch(() => void 0)).marker;
+    const markerBefore = markerOf(await this.readIfPresent(join6(this.root, MARKER_FILE)).catch(() => void 0)).marker;
     if (compareFormats(markerBefore, current) >= 0) return { markerBefore, upgraded: 0, left: [], complete: true };
     const left = [];
     let upgraded = 0;
@@ -54607,7 +54939,7 @@ var FileStore = class {
       complete = false;
     }
     for (const scope of [USER, ...keys.map((key) => projectScope(parseProjectKey(key)))]) {
-      const folder = join5(this.root, ...foldersOf(scope));
+      const folder = join6(this.root, ...foldersOf(scope));
       let names;
       try {
         names = await readdir3(folder);
@@ -54619,7 +54951,7 @@ var FileStore = class {
         const id = name.slice(0, -".md".length);
         if (!name.toLowerCase().endsWith(".md") || !UUID_RE.test(id)) continue;
         try {
-          const outcome = await this.upgradeOne(join5(folder, name), scope, id, current);
+          const outcome = await this.upgradeOne(join6(folder, name), scope, id, current);
           if (outcome === "upgraded") upgraded += 1;
           else if (outcome !== "skipped") left.push({ scope, id, reason: outcome.left });
         } catch (error62) {
@@ -54634,7 +54966,7 @@ var FileStore = class {
   /** The record of the pass, read only (MemoryStore.sweepState); its left entries only while it is behind. */
   async sweepState() {
     await this.assertRoot();
-    const state = markerOf(await this.readIfPresent(join5(this.root, MARKER_FILE)));
+    const state = markerOf(await this.readIfPresent(join6(this.root, MARKER_FILE)));
     return compareFormats(state.marker, currentOf(this.registry)) >= 0 ? { marker: state.marker, left: [] } : state;
   }
   /**
@@ -54675,7 +55007,7 @@ var FileStore = class {
    * current format or a newer one, nor over one the OS will not let this read.
    */
   async recordSweep(current, left, complete) {
-    const path = join5(this.root, MARKER_FILE);
+    const path = join6(this.root, MARKER_FILE);
     await this.withLock("format-marker", async () => {
       const now = markerOf(await this.readIfPresent(path));
       if (compareFormats(now.marker, current) >= 0) return;
@@ -54740,7 +55072,7 @@ var FileStore = class {
   async remove(base) {
     await this.assertRoot();
     const source = this.pathFor(base.memory);
-    const folder = join5(this.root, "deleted", ...foldersOf(base.memory.scope));
+    const folder = join6(this.root, "deleted", ...foldersOf(base.memory.scope));
     await this.withLock(base.memory.id, async () => {
       await this.checkBase(source, base);
       const target = await this.freeDeletedPath(folder, base.memory.id);
@@ -54755,7 +55087,7 @@ var FileStore = class {
    */
   async freeDeletedPath(folder, id) {
     for (let n = 1; ; n += 1) {
-      const path = join5(folder, n === 1 ? `${id}.md` : `${id}.${n}.md`);
+      const path = join6(folder, n === 1 ? `${id}.md` : `${id}.${n}.md`);
       try {
         await this.lookUp(path);
       } catch (error62) {
@@ -54775,7 +55107,7 @@ var FileStore = class {
     const reads = await Promise.all(
       scopes.map(async (scope) => {
         const parts = [...foldersOf(scope), `${id}.md`];
-        const read2 = await this.readRecord(join5(this.root, ...parts), parts.join("/"), scope, id);
+        const read2 = await this.readRecord(join6(this.root, ...parts), parts.join("/"), scope, id);
         return read2 === void 0 ? [] : [{ scope, ...read2 }];
       })
     );
@@ -54795,10 +55127,10 @@ var FileStore = class {
     const folders = [...new Map(asked.map((one) => [one.parts.join("/"), one.parts])).values()];
     const reading = async (parts) => {
       const key = parts.join("/");
-      const listed3 = await this.idsListed(join5(this.root, ...parts));
+      const listed3 = await this.idsListed(join6(this.root, ...parts));
       for (const one of asked) {
         if (out[one.n] !== void 0 || one.parts.join("/") !== key || !listed3.has(one.id)) continue;
-        out[one.n] = await this.readRecord(join5(this.root, ...parts, `${one.id}.md`), `${key}/${one.id}.md`, one.scope, one.id);
+        out[one.n] = await this.readRecord(join6(this.root, ...parts, `${one.id}.md`), `${key}/${one.id}.md`, one.scope, one.id);
       }
     };
     for (const parts of folders) await reading(parts);
@@ -54886,7 +55218,7 @@ var FileStore = class {
   async placeFiles() {
     let names;
     try {
-      names = await readdir3(join5(this.root, PLACES));
+      names = await readdir3(join6(this.root, PLACES));
     } catch (error62) {
       if (isNotFound(error62)) return { stems: [], strays: [] };
       return { problem: { file: PLACES, reason: `the place area could not be read (${codeOf3(error62) ?? messageOf2(error62)})` } };
@@ -54908,7 +55240,7 @@ var FileStore = class {
     for (const [stem, temps] of pending) {
       if (stems.has(stem)) continue;
       for (const name of temps) {
-        if (await this.isStaleTemp(join5(this.root, PLACES, name))) continue;
+        if (await this.isStaleTemp(join6(this.root, PLACES, name))) continue;
         stems.add(stem);
         break;
       }
@@ -54957,7 +55289,7 @@ var FileStore = class {
     return compareFormats(stored.format, current) > 0 ? stored : { format: current, unknown: {} };
   }
   placePath(stem) {
-    return join5(this.root, PLACES, `${stem}.yaml`);
+    return join6(this.root, PLACES, `${stem}.yaml`);
   }
   /** Takes one lock file, failing when it exists: withLock's open, a method so a test can answer it with an error (#499). */
   openLock(path) {
@@ -54973,7 +55305,7 @@ var FileStore = class {
     if (this.locks === void 0) {
       const real = realpathSync2.native(this.root);
       const key = process.platform === "win32" ? real.toLowerCase() : real;
-      this.locks = join5(this.lockBase, createHash5("sha256").update(key).digest("hex").slice(0, 16));
+      this.locks = join6(this.lockBase, createHash5("sha256").update(key).digest("hex").slice(0, 16));
     }
     return this.locks;
   }
@@ -54984,7 +55316,7 @@ var FileStore = class {
    * pass may answer from what earlier loads with reuse kept, and loads at once share it.
    */
   async walkFolder(parts, scope, called) {
-    const folder = join5(this.root, ...parts);
+    const folder = join6(this.root, ...parts);
     return called === void 0 ? await this.pass(folder, parts, scope, false) : await this.shared(folder, called, () => this.pass(folder, parts, scope, true));
   }
   /**
@@ -54995,7 +55327,7 @@ var FileStore = class {
    * it answers this load only.
    */
   async lateFound(parts, scope, skip) {
-    return this.pass(join5(this.root, ...parts), parts, scope, false, skip);
+    return this.pass(join6(this.root, ...parts), parts, scope, false, skip);
   }
   /**
    * One folder's listed records into result (rules C6, C7). held is the record the answer already holds of each id, with
@@ -55024,7 +55356,7 @@ var FileStore = class {
       }
       const earlier = held.get(id);
       if (earlier === void 0) {
-        held.set(id, { at: result.memories.length, path: join5(folder, name), identity: one.identity, look: one.look });
+        held.set(id, { at: result.memories.length, path: join6(folder, name), identity: one.identity, look: one.look });
         result.memories.push(read2.stored);
         continue;
       }
@@ -55035,18 +55367,18 @@ var FileStore = class {
         if (isNotFound(error62)) stillThere = false;
       }
       if (!stillThere) {
-        held.set(id, { at: earlier.at, path: join5(folder, name), identity: one.identity, look: one.look });
+        held.set(id, { at: earlier.at, path: join6(folder, name), identity: one.identity, look: one.look });
         result.memories[earlier.at] = read2.stored;
         continue;
       }
       if (await this.moveInProgress(id) === "yes") continue;
       const hNow = earlier.look === void 0 ? { state: "unknown" } : await earlier.look(earlier.path);
       if (hNow.state === "gone") {
-        held.set(id, { at: earlier.at, path: join5(folder, name), identity: one.identity, look: one.look });
+        held.set(id, { at: earlier.at, path: join6(folder, name), identity: one.identity, look: one.look });
         result.memories[earlier.at] = read2.stored;
         continue;
       }
-      const sNow = one.look === void 0 ? { state: "unknown" } : await one.look(join5(folder, name));
+      const sNow = one.look === void 0 ? { state: "unknown" } : await one.look(join6(folder, name));
       if (sNow.state === "gone") continue;
       if (hNow.state === "unknown" || sNow.state === "unknown" || earlier.identity === void 0 || one.identity === void 0) {
         result.problems.push({ file: file2, id, copy: true, reason: "same id as a memory in another folder (an unfinished scope move?); keep one" });
@@ -55071,7 +55403,7 @@ var FileStore = class {
     } catch (error62) {
       return isNotFound(error62) ? "no" : "unknown";
     }
-    return this.lockLive(join5(folder, `${id}.lock`));
+    return this.lockLive(join6(folder, `${id}.lock`));
   }
   /** Whether a lock file names a writer still at work, as moveInProgress reads it: a lock that cannot be read is unknown. */
   async lockLive(path) {
@@ -55089,7 +55421,7 @@ var FileStore = class {
     return isAlive(pid) ? "yes" : "no";
   }
   markerPath(folder, id) {
-    return join5(folder, `${id}.move`);
+    return join6(folder, `${id}.move`);
   }
   /**
    * One pass over a folder for loads with reuse (#456). A load joins a pass only if the pass began after the load was
@@ -55141,7 +55473,7 @@ var FileStore = class {
     const pending = [];
     for (const name of names) {
       const id = TEMP_RE.exec(name)?.[1];
-      if (id !== void 0 && UUID_RE.test(id) && !lower.has(`${id}.md`) && !await this.isStaleTemp(join5(folder, name))) pending.push(`${id}.md`);
+      if (id !== void 0 && UUID_RE.test(id) && !lower.has(`${id}.md`) && !await this.isStaleTemp(join6(folder, name))) pending.push(`${id}.md`);
     }
     const listed3 = [];
     for (const name of [.../* @__PURE__ */ new Set([...names, ...pending])].sort()) {
@@ -55171,12 +55503,12 @@ var FileStore = class {
    */
   async readAll(folder, records, scope) {
     const look = (path) => lookAt(this.lookListed, path);
-    const looks = await Promise.all(records.map((one) => look(join5(folder, one.name))));
-    const reads = await this.readMany(records.map((one) => join5(folder, one.name)));
+    const looks = await Promise.all(records.map((one) => look(join6(folder, one.name))));
+    const reads = await this.readMany(records.map((one) => join6(folder, one.name)));
     const out = [];
     for (const [n, { name, file: file2, id }] of records.entries()) {
       const seen = looks[n];
-      out.push({ read: await this.settle(reads[n], join5(folder, name), file2, scope, id), identity: seen.state === "there" ? seen.stat : void 0, look });
+      out.push({ read: await this.settle(reads[n], join6(folder, name), file2, scope, id), identity: seen.state === "there" ? seen.stat : void 0, look });
     }
     return out;
   }
@@ -55194,7 +55526,7 @@ var FileStore = class {
     const look = (path) => lookAt(this.statListed, path);
     const stats = await Promise.all(
       records.map(
-        (one) => this.statListed(join5(folder, one.name)).then(
+        (one) => this.statListed(join6(folder, one.name)).then(
           (found) => found,
           () => void 0
         )
@@ -55211,10 +55543,10 @@ var FileStore = class {
         next.set(one.name, kept);
       } else toRead.push(n);
     }
-    const reads = await this.readMany(toRead.map((n) => join5(folder, records[n].name)));
+    const reads = await this.readMany(toRead.map((n) => join6(folder, records[n].name)));
     for (const [k, n] of toRead.entries()) {
       const { name, file: file2, id } = records[n];
-      const outcome = frozen(await this.settle(reads[k], join5(folder, name), file2, scope, id));
+      const outcome = frozen(await this.settle(reads[k], join6(folder, name), file2, scope, id));
       const found = stats[n];
       out[n] = { read: outcome, identity: found, look };
       if (found !== void 0 && outcome !== void 0 && fromBytes(outcome) && found.ctimeNs < settledBefore && found.mtimeNs < settledBefore) {
@@ -55318,13 +55650,13 @@ var FileStore = class {
   async freshTempLists(stem) {
     let names;
     try {
-      names = await readdir3(join5(this.root, PLACES));
+      names = await readdir3(join6(this.root, PLACES));
     } catch (error62) {
       return !isNotFound(error62);
     }
     for (const name of names) {
       if (PLACE_TEMP_RE.exec(name)?.[1] !== stem) continue;
-      if (!await this.isStaleTemp(join5(this.root, PLACES, name))) return true;
+      if (!await this.isStaleTemp(join6(this.root, PLACES, name))) return true;
     }
     return false;
   }
@@ -55347,7 +55679,7 @@ var FileStore = class {
   async holdersOf(id) {
     const found = await Promise.all(
       (await this.scopesFor(id)).map(async (scope) => {
-        const path = join5(this.root, ...foldersOf(scope), `${id}.md`);
+        const path = join6(this.root, ...foldersOf(scope), `${id}.md`);
         try {
           await this.lookUp(path);
           return [{ scope, path }];
@@ -55383,7 +55715,7 @@ var FileStore = class {
    * busy error of its path, whose text would name the store's folders (#388).
    */
   async keepCopy(format, scope, id, bytes) {
-    const copy = join5(this.root, PREVIOUS, `format-${format}`, ...foldersOf(scope), `${id}.md`);
+    const copy = join6(this.root, PREVIOUS, `format-${format}`, ...foldersOf(scope), `${id}.md`);
     try {
       await writeCreateOnly(copy, bytes, { ...this.copySeams, busyBudgetMs: this.busyBudgetMs });
     } catch (error62) {
@@ -55398,7 +55730,7 @@ var FileStore = class {
    * the lock file proceeds.
    */
   async withLock(id, run) {
-    const path = join5(this.lockFolderPath(), `${id}.lock`);
+    const path = join6(this.lockFolderPath(), `${id}.lock`);
     const deadline = Date.now() + this.busyBudgetMs;
     let contended = false;
     for (; ; ) {
@@ -55438,7 +55770,7 @@ var FileStore = class {
     } finally {
       await this.retryWhileBusy(id, () => rm2(path, { force: true })).catch(() => {
       });
-      await rmdir(dirname2(path)).catch(() => {
+      await rmdir(dirname3(path)).catch(() => {
       });
     }
   }
@@ -55514,7 +55846,7 @@ var FileStore = class {
     }
   }
   pathFor(memory) {
-    return join5(this.root, ...this.relativeParts(memory));
+    return join6(this.root, ...this.relativeParts(memory));
   }
   relative(path) {
     return relative(this.root, path).replace(/\\/g, "/");
@@ -55670,7 +56002,7 @@ var FileProposalStore = class {
       const record2 = kind;
       let text;
       try {
-        text = await readFile4(join5(this.root, PROPOSAL_AREA, name), "utf8");
+        text = await readFile4(join6(this.root, PROPOSAL_AREA, name), "utf8");
       } catch (error62) {
         problems.push({ record: record2, proposal: id, reason: systemErrorCode(error62) ?? messageOf2(error62) });
         continue;
@@ -55684,7 +56016,7 @@ var FileProposalStore = class {
   /** The names in the area that could be a record, sorted; a missing area holds none, any other failure is the store's. */
   async names() {
     try {
-      return (await readdir3(join5(this.root, PROPOSAL_AREA))).filter((name) => PROPOSAL_FILE_RE.test(name)).sort();
+      return (await readdir3(join6(this.root, PROPOSAL_AREA))).filter((name) => PROPOSAL_FILE_RE.test(name)).sort();
     } catch (error62) {
       if (isNotFound(error62)) return [];
       throw error62;
@@ -55697,7 +56029,7 @@ var FileProposalStore = class {
     return this.names().then((all) => all.some((name) => taken.test(name)));
   }
   pathOf(id, record2) {
-    return join5(this.root, PROPOSAL_AREA, proposalFileName(id, record2));
+    return join6(this.root, PROPOSAL_AREA, proposalFileName(id, record2));
   }
   /** Writes a new record file, create-only and atomically (writeCreateOnly), through this store's seams. */
   async write(path, text) {
@@ -55707,7 +56039,7 @@ var FileProposalStore = class {
 };
 async function writeCreateOnly(path, content, options) {
   const { linkFile = link } = options;
-  await mkdir2(dirname2(path), { recursive: true });
+  await mkdir2(dirname3(path), { recursive: true });
   const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   await writeFile2(temp, content);
   try {
@@ -55814,7 +56146,7 @@ var FileRunStore = class {
     await writeAtomically(this.path(), (0, import_yaml4.stringify)(record2), "dream-run", (id, op) => retryWhileBusy(id, op, DEFAULT_BUSY_BUDGET_MS));
   }
   path() {
-    return join5(this.root, DREAM_AREA, DREAM_RUN_FILE);
+    return join6(this.root, DREAM_AREA, DREAM_RUN_FILE);
   }
 };
 function recordOf2(fields) {
@@ -55853,7 +56185,7 @@ function placeLock(stem) {
   return `place-${stem}`;
 }
 async function writeAtomically(target, text, id, retry) {
-  await mkdir2(dirname2(target), { recursive: true });
+  await mkdir2(dirname3(target), { recursive: true });
   const temp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   await writeFile2(temp, text, "utf8");
   try {
@@ -55968,7 +56300,7 @@ async function isGone(path) {
 
 // src/track.ts
 import { appendFile, mkdir as mkdir3, readFile as readFile5, readdir as readdir4, rm as rm3, stat as stat5 } from "node:fs/promises";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 var TRACK_FORMAT = 2;
 var TRACK_KEEP_MS = 24 * 60 * 60 * 1e3;
 var TRACK_SESSION_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -56019,7 +56351,7 @@ var FileTrack = class {
     this.readText = options.readText ?? ((path) => readFile5(path, "utf8"));
   }
   path(session, format = TRACK_FORMAT) {
-    return join6(this.folder, `${session}.v${format}.jsonl`);
+    return join7(this.folder, `${session}.v${format}.jsonl`);
   }
   /** Appends one note as one line; any failure throws, and the caller counts the note as lost (How line 9). */
   async note(session, note) {
@@ -56094,7 +56426,7 @@ var FileTrack = class {
     const cut = this.now() - TRACK_KEEP_MS;
     const writtenAt = async (name) => {
       try {
-        return (await stat5(join6(this.folder, name))).mtimeMs;
+        return (await stat5(join7(this.folder, name))).mtimeMs;
       } catch (error62) {
         return codeOf4(error62) === "ENOENT" ? "absent" : "unknown";
       }
@@ -56111,25 +56443,27 @@ var FileTrack = class {
         if (current !== "absent" && (typeof current !== "number" || current >= cut)) continue;
       }
       try {
-        await rm3(join6(this.folder, name), { force: true });
+        await rm3(join7(this.folder, name), { force: true });
       } catch {
       }
     }
   }
 };
 function trackFolder(home) {
-  return join6(home, ".neocortex", "track");
+  return join7(home, ".neocortex", "track");
 }
 
 // src/mcp.ts
 var args = process.argv.slice(2);
 var move = args[0] === "move-folder-memories" && (args.length === 3 || args.length === 4 && args[3] === "--apply");
-if (args.length > 0 && !move) {
+var moveOld = args[0] === "move-old-place-memories" && (args.length === 3 || args.length === 4 && args[3] === "--apply");
+if (args.length > 0 && !move && !moveOld) {
   console.error("Usage: node src/mcp.ts                                                 (the MCP server, over stdio)");
   console.error("       node src/mcp.ts move-folder-memories <old key> <folder path> [--apply]");
+  console.error("       node src/mcp.ts move-old-place-memories <old key> <this place's key> [--apply]");
   process.exit(2);
 }
-var stopped = move ? "nothing was moved" : "the MCP server cannot start";
+var stopped = move || moveOld ? "nothing was moved" : "the MCP server cannot start";
 var root = [process.env.CLAUDE_PLUGIN_OPTION_MEMORY_FOLDER, process.env.NEOCORTEX_ROOT].map((value) => value?.trim()).find((value) => value !== void 0 && value !== "");
 if (root === void 0) {
   console.error(`NeoCortex: NEOCORTEX_ROOT is not set (in the plugin: its option memory_folder); ${stopped}.`);
@@ -56150,12 +56484,29 @@ if (move) {
     console.error(`NeoCortex: ${error62.message}; the move stopped.`);
     process.exitCode = 1;
   }
+} else if (moveOld) {
+  try {
+    const placeDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+    const { projectKey, place, unresolvedHost, oldPlaceKey: oldPlaceKey3 } = identifyDir(placeDir, identifyOptionsFromEnv(process.env));
+    const session = sessionFor(projectKey, place, unresolvedHost, oldPlaceKey3);
+    if (session.place.kind !== "project") {
+      console.error(`NeoCortex: ${placeDir} is not a repository, so it has no old place; nothing was moved.`);
+      process.exitCode = 1;
+    } else {
+      const report = await moveOldPlaceMemories(store, { session: { ...session, place: session.place } }, args[1], args[2], args[3] === "--apply");
+      console.log(report.lines.join("\n"));
+      process.exitCode = report.exitCode;
+    }
+  } catch (error62) {
+    console.error(`NeoCortex: ${error62.message}; the move stopped.`);
+    process.exitCode = 1;
+  }
 } else {
   const placeDir = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
   let session;
   try {
-    const { projectKey, place } = identifyDir(placeDir);
-    session = sessionFor(projectKey, place);
+    const { projectKey, place, unresolvedHost, oldPlaceKey: oldPlaceKey3 } = identifyDir(placeDir, identifyOptionsFromEnv(process.env));
+    session = sessionFor(projectKey, place, unresolvedHost, oldPlaceKey3);
   } catch (error62) {
     console.error(`NeoCortex: ${error62.message}; the MCP server cannot start.`);
     process.exit(1);
@@ -56171,7 +56522,13 @@ if (move) {
   const statusClient = process.env[START_HOOK_ENV] === "1" && statusPlugin !== void 0 && statusPlugin !== "" ? { pluginId: statusPlugin } : void 0;
   const once = new FileOnce({ folder: onceFolder(homedir2()) });
   const track = new FileTrack({ folder: trackFolder(homedir2()) });
-  await createServer({ store, places: store, session, placeDir, autoMemory, logs, proposals, upgrade: upgrade2, once, track, statusClient, dream: { runs, scopes: () => store.scopes(), places: store } }).connect(
+  const sshConfig = process.env[SSH_CONFIG_ENV]?.trim() || void 0;
+  const oldPlaceAbout = {
+    script: process.argv[1] ?? "",
+    root: { name: "NEOCORTEX_ROOT", value: root },
+    ...sshConfig === void 0 ? {} : { sshConfig: { name: SSH_CONFIG_ENV, value: sshConfig } }
+  };
+  await createServer({ store, places: store, session, placeDir, autoMemory, logs, proposals, upgrade: upgrade2, once, track, statusClient, oldPlaceAbout, dream: { runs, scopes: () => store.scopes(), places: store } }).connect(
     new StdioServerTransport()
   );
 }

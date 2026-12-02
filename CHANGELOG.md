@@ -2,6 +2,17 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 0.16.13 - 2026-12-02
+
+- One repository now gets one place, also when you clone it through an SSH host alias (`git@github-work:...`) or a
+  host a service documents for SSH (`ssh.github.com`, `altssh.gitlab.com`): NeoCortex asks `ssh -G` for the alias's
+  real host, so its memories arrive in every clone of that repository. The new optional `NEOCORTEX_SSH_CONFIG` names
+  the ssh config file to read; when ssh cannot answer, the clone keeps the alias's own place and the session start
+  says so (#277).
+- Memories and labels a clone already kept under that older place come back: every session start in such a clone
+  says how many wait and prints the one-time `move-old-place-memories` command, which lists first and moves them,
+  with their labels, deleted memories and kept older copies, under the repository's one place with `--apply` (#542).
+
 ## 0.16.12 - 2026-12-01
 
 - An earlier wording of a memory now reads as it was written. `get_memory` showed every line break in an earlier why
