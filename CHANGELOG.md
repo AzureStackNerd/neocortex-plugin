@@ -2,6 +2,14 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.2.1 - 2026-12-03
+
+- The documentation and the descriptions Claude reads for a memory's check now say exactly what its pattern is matched
+  against: two texts of the call, each judged on its own, the text a call mark reads (a file tool's path with every `\`
+  written as `/`) and the call's whole input as JSON text, compact and in Claude Code's own field order. They also say
+  how `unless` works per text, with the way to make an `unless` on a field such as `run_in_background` count. Nothing
+  about how a check behaves changed.
+
 ## 1.2.0 - 2026-12-03
 
 - A memory can now carry a check: the calls that break its rule, as a tool and a pattern, with an optional `unless`

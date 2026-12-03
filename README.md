@@ -203,6 +203,17 @@ meant literally. On a
 memory with a check, read first changes nothing: only a breaking call is stopped. A check is refused on a rule, changed
 and removed with `update_memory` (`check: null` takes it back), and a move to another scope reads its text with the
 leak check as it reads the rest of the memory.
+
+A check's pattern, a glob where `*` matches any run of characters, is judged against two texts of the call, each on its
+own: the text a call mark reads (a shell's `command`, a write's text, a file tool's path with every `\` written as `/`,
+any other tool's whole input), and the call's **whole input as JSON text**, as Claude Code hands it to the hook, so a
+check also sees fields a call mark never reads, such as a shell's `run_in_background` or a write's `file_path`. A call
+breaks the rule when one text matches the pattern and that same text does not match `unless`; so an `unless` naming a
+field only the JSON holds keeps nothing while the plain command matches too, unless the pattern starts with a field's
+name (`*"command":*hc wait*`) so that only the JSON can match it. The JSON text is compact (`"run_in_background":true`),
+quotes and backslashes inside a value are escaped (`\"`, `\\`), and the fields stand unsorted, in Claude Code's order
+(measured with 2.1.332: `command` first, `run_in_background` last), so a pattern over two fields, such as
+`*hc wait*"run_in_background":true*`, names them in that order.
 Its `tool` may name several tools separated by `|`, such as
 `Write|Edit|MultiEdit|NotebookEdit`, so one memory about written words arrives at every kind of write. A memory that
 merely mentions a command is not marked about it, a call the mark is not about brings nothing, and a rule cannot carry
