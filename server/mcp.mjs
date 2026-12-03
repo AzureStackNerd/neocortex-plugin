@@ -35928,6 +35928,7 @@ var FIELDS_2_3 = [...FIELDS_2_2, "userWords"];
 var FIELDS_2_4 = [...FIELDS_2_3, "reply"];
 var FIELDS_2_5 = [...FIELDS_2_4, "trail"];
 var FIELDS_2_6 = [...FIELDS_2_5, "readFirst"];
+var FIELDS_2_7 = [...FIELDS_2_6, "check"];
 var REGISTRY = {
   formats: [
     { version: "1.0", fields: FIELDS_1_0 },
@@ -35937,7 +35938,8 @@ var REGISTRY = {
     { version: "2.3", fields: FIELDS_2_3 },
     { version: "2.4", fields: FIELDS_2_4 },
     { version: "2.5", fields: FIELDS_2_5 },
-    { version: "2.6", fields: FIELDS_2_6 }
+    { version: "2.6", fields: FIELDS_2_6 },
+    { version: "2.7", fields: FIELDS_2_7 }
   ],
   // A 1.0 record gains no key: an absent condition is every condition, which is exactly what a 1.0 record means. A 2.0
   // record gains no key either: an absent mark is no failure memory, which is what every record before #459 means. Nor
@@ -35945,8 +35947,18 @@ var REGISTRY = {
   // record: no kept words is what every record before #467 means, and its why may hold words nobody marked (S18). Nor a
   // 2.3 record: no reply mark is what every record before #485 means (S55). Nor a 2.4 record: no trail is what every
   // record before #474 means, and its summary is not an earlier wording of anything. Nor a 2.5 record: no read-first
-  // choice is what every record before #528 means, and every memory saved before it arrives beside its call (S32).
-  steps: { "1.0": (fields) => fields, "2.0": (fields) => fields, "2.1": (fields) => fields, "2.2": (fields) => fields, "2.3": (fields) => fields, "2.4": (fields) => fields, "2.5": (fields) => fields }
+  // choice is what every record before #528 means, and every memory saved before it arrives beside its call (S32). Nor a
+  // 2.6 record: no check is what every record before #544 means, and every memory saved before it stops no call.
+  steps: {
+    "1.0": (fields) => fields,
+    "2.0": (fields) => fields,
+    "2.1": (fields) => fields,
+    "2.2": (fields) => fields,
+    "2.3": (fields) => fields,
+    "2.4": (fields) => fields,
+    "2.5": (fields) => fields,
+    "2.6": (fields) => fields
+  }
 };
 function currentOf(registry2) {
   return registry2.formats[registry2.formats.length - 1].version;
@@ -36429,6 +36441,52 @@ function callStringsOf(input2) {
       return [json2];
   }
 }
+function checkStringsOf(input2) {
+  const calls = callStringsOf(input2);
+  const json2 = (input2.json ?? "").trim();
+  if (json2 === "" || calls.includes(json2)) return calls;
+  return [...calls, json2];
+}
+function canonicalCheck(check2) {
+  if (check2 === void 0) return void 0;
+  const names = toolsOf({ tool: check2.tool, pattern: check2.pattern }, "callInput");
+  if (names.length === 0) return void 0;
+  const unless = (check2.unless ?? "").trim();
+  return { tool: names.join("|"), pattern: check2.pattern.trim(), ...unless === "" ? {} : { unless } };
+}
+function sameCheck(a, b) {
+  const [x, y] = [canonicalCheck(a), canonicalCheck(b)];
+  if (x === void 0 || y === void 0) return x === y;
+  const [xs, ys] = [toolsOf(x, "callInput").sort(), toolsOf(y, "callInput").sort()];
+  return x.pattern === y.pattern && x.unless === y.unless && xs.length === ys.length && xs.every((one, i) => one === ys[i]);
+}
+function breaksCheck(check2, tool, calls) {
+  const canonical = canonicalCheck(check2);
+  if (canonical === void 0 || !toolsOf(canonical, "callInput").includes(tool.trim())) return false;
+  const unless = canonical.unless;
+  return calls.some((call) => matchesFailure(canonical.pattern, call) && (unless === void 0 || !matchesFailure(unless, call)));
+}
+function checkWords(check2, cut) {
+  const unless = check2.unless === void 0 ? "" : ` unless "${cut(check2.unless)}"`;
+  return `${cut(check2.tool)} "${cut(check2.pattern)}"${unless}`;
+}
+function sortedJson(value) {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    return `{${entries.map(([name, part]) => `${JSON.stringify(name)}:${sortedJson(part)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+function releaseKeyText(tool, json2) {
+  const trimmed = json2.trim();
+  const data = inputData(trimmed);
+  if (data === void 0) return `${tool}${String.fromCharCode(0)}${trimmed}`;
+  const name = tool.trim();
+  if (name !== "Bash" && name !== "PowerShell") return `${tool}${String.fromCharCode(0)}${sortedJson(data)}`;
+  const { description: _description, ...rest } = data;
+  return `${tool}${String.fromCharCode(0)}${sortedJson(rest)}`;
+}
 function callPathOf(tool, json2) {
   const data = inputData(json2);
   const named = ["Write", "Edit", "MultiEdit", "Read"].includes(tool.trim()) ? fieldOf(data, "file_path") : tool.trim() === "NotebookEdit" ? fieldOf(data, "notebook_path") : ["Grep", "Glob"].includes(tool.trim()) ? fieldOf(data, "path") : "";
@@ -36538,6 +36596,26 @@ function ownToolProblem(kind, own2, namesOthers) {
   }
   const one = own2.length === 1;
   return `callInput: this mark names NeoCortex's own ${one ? "tool" : "tools"} (${named}) beside other tools, and no NeoCortex hook sees ${thatMoment}, so ${one ? "that name would never bring the memory" : "those names would never bring the memory"}; give the mark without ${one ? "it" : "them"}; ${wayOut}`;
+}
+function checkProblems(check2) {
+  if (check2 === void 0) return [];
+  const wayOut = "or leave the check out; on an update, null removes the stored check";
+  const names = toolsOf({ tool: check2.tool, pattern: check2.pattern }, "callInput");
+  if (names.length === 0) {
+    return ["check: this check names no tool, so it would never stop a call; name the tool exactly as Claude Code names it, such as Bash or Write, and write several as Bash|PowerShell; " + wayOut];
+  }
+  if (check2.pattern.trim() === "") {
+    const of = names.join(" or ");
+    return [`check: this check's pattern is empty, so it would stop every call of ${of}; write the command or text it forbids, such as "rm -rf*"; ${wayOut}`];
+  }
+  const own2 = ownToolNamesIn(names);
+  if (own2.length === 0) return [];
+  const named = own2.join(", ");
+  const one = own2.length === 1;
+  const without = `give the check without ${one ? "it" : "them"}`;
+  return [
+    `check: this check names NeoCortex's own ${one ? "tool" : "tools"} (${named}), and no NeoCortex hook sees a call of NeoCortex's own tools, so this memory could never stop one; ${own2.length < names.length ? `${without}; ` : "name the tool you meant, such as Bash; "}${wayOut}`
+  ];
 }
 var MARK_KINDS = [
   // A failure mark whose tool holds the `|` of a call mark: the failure moment reads it as one literal name and never
@@ -36761,6 +36839,11 @@ var trailEntrySchema = external_exports.strictObject({
   why: external_exports.string().optional(),
   body: external_exports.string().optional()
 });
+var checkSchema = external_exports.strictObject({
+  tool: external_exports.string(),
+  pattern: external_exports.string(),
+  unless: external_exports.string().optional()
+});
 var frontmatterSchema = external_exports.strictObject({
   id: memoryId,
   title: external_exports.string().trim().min(1),
@@ -36797,7 +36880,11 @@ var frontmatterSchema = external_exports.strictObject({
   // #528, format 2.6: the user's choice that a call mark's rule is read before the call runs, a top-level field of its
   // own. Read as a plain boolean, not as `true` alone, so a hand-edited `false` still loads (#322, #345); only `true`
   // means anything, and the encoder writes the key only when it is true, so an unset memory keeps the 2.5 keys.
-  readFirst: external_exports.boolean().optional()
+  readFirst: external_exports.boolean().optional(),
+  // #544, format 2.7: the check that stops every call breaking this memory's rule, a top-level field of its own. Read as
+  // unknown here and judged on its own by `checkOf`, so a damaged one leaves the memory loading (S28) rather than
+  // refusing it: a record that cannot load arrives at no moment at all, which is the fault this leniency prevents.
+  check: external_exports.unknown().optional()
 }).refine((f) => f.overrides.length === 0 || (f.overrideReason ?? "").trim() !== "", {
   message: "overrideReason is required when overrides is not empty"
 });
@@ -36857,9 +36944,13 @@ function decodeRecord(data, body, location, registry2 = REGISTRY) {
   if (result.data.id !== location.id) {
     throw new MemoryFormatError(`id ${result.data.id} does not match the file name ${location.id}`);
   }
+  const check2 = checkOf(result.data.check);
+  const { check: _storedCheck, ...withoutCheck } = result.data;
   return {
     memory: {
-      ...result.data,
+      ...withoutCheck,
+      ...check2 === void 0 || check2 === "unreadable" ? {} : { check: check2 },
+      ...check2 === "unreadable" ? { checkUnreadable: true } : {},
       labels: normalizeLabels(result.data.labels),
       scope: location.scope,
       body: text,
@@ -36972,6 +37063,7 @@ function toFrontmatter(memory) {
   const replyMark = canonicalReply(memory.reply);
   const words = (memory.userWords ?? []).map((entry) => entry.trim()).filter((entry) => entry !== "");
   const trail = canonicalTrail(memory.trail);
+  const check2 = canonicalCheck(memory.check);
   return {
     id: memory.id,
     title: memory.title,
@@ -37001,8 +37093,17 @@ function toFrontmatter(memory) {
     // #474: absent when it was never rewritten, so a record without a trail keeps exactly the 2.4 keys.
     ...trail === void 0 ? {} : { trail },
     // #528: absent unless the user set it, so a record never set keeps exactly the 2.5 keys and answers as before (S28).
-    ...memory.readFirst === true ? { readFirst: true } : {}
+    ...memory.readFirst === true ? { readFirst: true } : {},
+    // #544: absent unless the user set it, so a record without a check keeps exactly the 2.6 keys. A check this server
+    // could not read is never written back: the write replaces the field whole, and `checkUnreadable` is a state of the
+    // stored text, no part of what a memory is.
+    ...check2 === void 0 ? {} : { check: check2 }
   };
+}
+function checkOf(value) {
+  if (value === void 0 || value === null) return void 0;
+  const result = checkSchema.safeParse(value);
+  return result.success ? canonicalCheck(result.data) ?? "unreadable" : "unreadable";
 }
 function issueMessages(issues) {
   return issues.map((issue2) => `${issue2.path.map(String).join(".") || "frontmatter"}: ${issue2.message}`);
@@ -38164,6 +38265,7 @@ var FILE = `once.v${ONCE_FORMAT}.json`;
 var LOCK = "once.lock";
 var ROW_MS = 24 * 60 * 60 * 1e3;
 var ONCE_BUSY_MS = 2e3;
+var RELEASED_MAX = 20;
 var OnceBusyError = class extends Error {
   constructor(path, budgetMs) {
     super(`the once record's lock ${path} stayed taken for ${budgetMs} ms`);
@@ -38236,7 +38338,9 @@ var FileOnce = class {
    */
   async claim(key, ask, settle2) {
     const every = (owed) => ({ deliver: new Set(owed.seen), recorded: false, answer: settle2(owed) });
-    if (ask.seen.length === 0 && ask.named.length === 0) return { deliver: /* @__PURE__ */ new Set(), recorded: true, answer: settle2({ seen: [], named: [] }) };
+    if (ask.release === void 0 && ask.seen.length === 0 && ask.named.length === 0 && (ask.checking ?? []).length === 0) {
+      return { deliver: /* @__PURE__ */ new Set(), recorded: true, answer: settle2({ seen: [], named: [] }) };
+    }
     return this.locked(
       async () => {
         const rows = await this.read();
@@ -38253,8 +38357,20 @@ var FileOnce = class {
         const candidates = max === void 0 ? owed : [...owed, ...rechecks];
         const stoppedBefore = idsOf(row?.stopped);
         const stopping = (ask.stopping ?? []).filter((id) => !stoppedBefore.has(id));
-        const answer = settle2({ seen: candidates, named: ask.named.filter((id) => !namedBefore.has(id)), ...stopping.length === 0 ? {} : { stopping } });
-        const had = answer.had.filter((id) => owed.includes(id));
+        const releasedBefore = idsOf(row?.released);
+        const release = ask.release;
+        const released = release !== void 0 && releasedBefore.has(release);
+        const checking = released || release === void 0 ? [] : ask.checking ?? [];
+        const heldBefore = [...seenBefore];
+        const answer = settle2({
+          seen: candidates,
+          named: ask.named.filter((id) => !namedBefore.has(id)),
+          ...stopping.length === 0 ? {} : { stopping },
+          ...checking.length === 0 ? {} : { checking },
+          ...release === void 0 ? {} : { release },
+          held: heldBefore
+        });
+        const had = answer.had.filter((id) => owed.includes(id) || checking.includes(id) && !seenBefore.has(id));
         const keys = answer.claimed ?? answer.named ?? [];
         const named = keys.filter((key2) => !namedBefore.has(key2));
         const placed = max === void 0 ? [] : answer.checked ?? [];
@@ -38264,10 +38380,16 @@ var FileOnce = class {
           for (const id of had) if (placed.includes(id)) checksAfter.set(id, 1);
           for (const id of checked) checksAfter.set(id, checksIn(row, id, max) + 1);
         }
-        const deliver = /* @__PURE__ */ new Set([...owed, ...stopping, ...checked]);
+        const deliver = /* @__PURE__ */ new Set([...owed, ...stopping, ...checked, ...checking]);
         const stopped2 = (answer.stopped ?? []).filter((id) => stopping.includes(id));
+        const checkStopped = (answer.checkStopped ?? []).filter((id) => checking.includes(id));
+        const wasStop = stopped2.length > 0 || checkStopped.length > 0;
+        const appended = checkStopped.length > 0 && release !== void 0 && !released;
+        const cleared = !wasStop && !released && release !== void 0;
+        const releasedNext = released ? [...releasedBefore].filter((one) => one !== release) : appended ? [...releasedBefore, release].slice(-RELEASED_MAX) : cleared ? [] : [...releasedBefore];
         const holds = ask.turn !== void 0 && answer.holds === true;
-        if (had.length === 0 && named.length === 0 && stopped2.length === 0 && !holds && checksAfter.size === 0) return { deliver, recorded: true, answer };
+        const releaseMoved = released || appended || cleared && releasedBefore.size > 0;
+        if (had.length === 0 && named.length === 0 && stopped2.length === 0 && !holds && checksAfter.size === 0 && !releaseMoved) return { deliver, recorded: true, answer };
         const base = seeded(row) ?? {};
         const checks = { ...checksOf(base) ?? {} };
         for (const [id, count2] of checksAfter) checks[id] = count2;
@@ -38278,6 +38400,9 @@ var FileOnce = class {
           named: [...namedBefore, ...named],
           // #528 How line 3: a stop joins `stopped`, so the call made again runs; a call that was not stopped adds nothing.
           ...stopped2.length === 0 ? {} : { stopped: [...stoppedBefore, ...stopped2] },
+          // #544 How line "the way out": the release list as it now stands, written only when a stop appended a key or a
+          // repeat spent one, so a row this story never stops a call on keeps exactly the 2.6 fields.
+          ...releaseMoved ? { released: releasedNext } : {},
           updated: new Date(this.now()).toISOString(),
           ...holds ? { held: true } : {},
           // #543: every write carries `checks` — the seeded row's own entries, plus a reply's new counts — so a row this
@@ -38500,7 +38625,7 @@ function onceFolder(home) {
 }
 
 // src/server.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -46540,7 +46665,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "1.1.0",
+  version: "1.2.0",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -47145,12 +47270,16 @@ function unusableMarkProblems(given2) {
 function markProblems(written, stored, named = true, existing = []) {
   if (!isRule(written)) return [];
   const way = named && (stored !== void 0 ? !isRule(stored) : wayPasses({ ...written, delivery: "index", enforced: false }, void 0, existing));
-  return MARK_KINDS.flatMap((kind) => {
-    const mark = kind.of(written);
-    if (mark === void 0) return [];
-    if (stored !== void 0 && isRule(stored) && kind.same(written, stored)) return [];
-    return [CONDITION_TEXT.ruleMark(kind, kind.describe(mark, (text) => shownCut(text, 80)), way)];
-  });
+  const checkProblems2 = written.check === void 0 || stored !== void 0 && isRule(stored) && sameCheck(written.check, stored.check) ? [] : [CONDITION_TEXT.ruleMark({ field: "check", what: "the calls that break it", moment: "input" }, checkWords(written.check, (text) => shownCut(text, 80)), way)];
+  return [
+    ...checkProblems2,
+    ...MARK_KINDS.flatMap((kind) => {
+      const mark = kind.of(written);
+      if (mark === void 0) return [];
+      if (stored !== void 0 && isRule(stored) && kind.same(written, stored)) return [];
+      return [CONDITION_TEXT.ruleMark(kind, kind.describe(mark, (text) => shownCut(text, 80)), way)];
+    })
+  ];
 }
 function resolve4(memories, session, today, here = UNKNOWN_HERE) {
   const visible = memories.filter((m) => m.scope.kind === "user" || sameScope(m.scope, session.project));
@@ -48616,14 +48745,22 @@ function arrivesWords(memory) {
   const delivery = DELIVERY_WHERE[memory.delivery];
   const mark = hasOwnMoment(memory) ? arrivalWords(memory) + stopWords(memory) : memory.delivery === "on-demand" ? SEARCH_ONLY : "";
   const condition = conditionWords(memory.appliesWhen);
-  return [delivery, mark, condition === "" ? "" : `only where: ${condition}`].filter((part) => part !== "").join("; ");
+  const check2 = checkWordsOf(memory);
+  return [delivery, mark, check2, condition === "" ? "" : `only where: ${condition}`].filter((part) => part !== "").join("; ");
+}
+function checkWordsOf(memory) {
+  if (memory.checkUnreadable === true) return "its check could not be read, so it stops no call; save the check again with update_memory";
+  const check2 = memory.check;
+  if (check2 === void 0) return "";
+  return `every call of ${toolsOf(check2, "callInput").join(" or ")} that breaks its check (${checkWords(check2, (text) => shownCut(text, 80))}) is stopped before it runs, whatever the call's kind, and a call made again unchanged right after its stop runs`;
 }
 function stopWords(memory) {
   const { calls } = arrivingMarks(memory);
   if (calls === void 0) return "";
   const tools = toolsOf(calls, "callInput");
   if (tools.length === 0) return "";
-  const first = memory.readFirst === true;
+  const checked = memory.check !== void 0;
+  const first = readFirstCounts(memory);
   const halves = /* @__PURE__ */ new Map();
   for (const tool of tools) {
     const kind = isShell(tool) ? "shell" : changesNothing({ tool, calls: [] }) ? "beside" : "stop";
@@ -48631,6 +48768,9 @@ function stopWords(memory) {
   }
   const said = [...halves].map(([kind, named]) => {
     const who = named.join(" or ");
+    if (checked) {
+      return kind === "shell" ? `a call of ${who} that keeps its check's rule arrives beside its result, and so does one that only reads` : `a call of ${who} that keeps its check's rule arrives beside its result`;
+    }
     if (kind === "shell") {
       return first ? `a call of ${who} that changes something is stopped once, and the call made again runs, while one that only reads arrives beside its result` : `a call of ${who} that changes something arrives beside its result, and so does one that only reads`;
     }
@@ -48775,12 +48915,33 @@ function failureText(active, byId, problems, call = NO_FAILURE, claim2 = claimAl
 function canChangeSomething(call) {
   return call === "unjudged" || !changesNothing({ tool: call.tool, calls: call.calls });
 }
-function inputAsk(active, problems, call) {
+function readFirstCounts(memory) {
+  return memory.readFirst === true && memory.check === void 0;
+}
+function inputAsk(active, problems, call, release) {
   if (call === "unjudged" || call.tool === "") return { seen: [], named: [] };
   const matched = active.filter((memory) => aboutMark(memory.callInput, "callInput", call.tool, call.calls) && filesHoldAtInput(memory, call));
   const marked = matched.map((memory) => memory.id);
-  const stopping = canChangeSomething(call) ? matched.filter((memory) => memory.readFirst === true).map((memory) => memory.id) : [];
-  return { seen: marked, named: problems.filter((problem) => problem.delivery !== void 0).map(problemKey), ...stopping.length === 0 ? {} : { stopping } };
+  const stopping = canChangeSomething(call) ? matched.filter(readFirstCounts).map((memory) => memory.id) : [];
+  const checks = call.checks ?? call.calls;
+  const checking = active.filter((memory) => memory.check !== void 0 && breaksCheck(memory.check, call.tool, checks) && filesHoldAtInput(memory, call)).map((memory) => memory.id);
+  const unreadable = active.filter((memory) => unreadableToldAt(memory, call)).map(checkUnreadableKey);
+  return {
+    seen: marked,
+    named: [...problems.filter((problem) => problem.delivery !== void 0).map(problemKey), ...unreadable],
+    ...stopping.length === 0 ? {} : { stopping },
+    ...checking.length === 0 ? {} : { checking },
+    ...release === void 0 ? {} : { release }
+  };
+}
+function unreadableToldAt(memory, call) {
+  if (memory.checkUnreadable !== true) return false;
+  const mark = arrivingMarks(memory).calls;
+  if (mark === void 0) return true;
+  return aboutMark(mark, "callInput", call.tool, call.calls);
+}
+function checkUnreadableKey(memory) {
+  return `check:${memory.id}`;
 }
 function filesHoldAtInput(memory, call) {
   const files = editFiles(memory);
@@ -48790,43 +48951,72 @@ function filesHoldAtInput(memory, call) {
   return path !== void 0 && files.usable.some((pattern) => patternMatches(pattern, path));
 }
 var REFUSAL_LEAD = "NeoCortex refuses this call once, on purpose: a memory you saved is about this call, and its rule is below. Read it, then make the call again, changed to follow it or as it is; it will run.";
+var CHECK_LEAD = "NeoCortex stops this call before it runs: it breaks the rule of a memory you saved, below. Change the call to follow that rule. If you are sure the call is right as it is, make it again unchanged, right away, and it will run.";
 function inputSettle(active, byId, problems, call) {
   return (owed) => {
     const owedStop = owed.stopping ?? [];
+    const owedCheck = owed.checking ?? [];
     const stopping = owedStop.length > 0;
+    const checkStop = owedCheck.length > 0;
     const named = [];
     const naming = problems.filter((problem) => problem.delivery !== void 0 && owed.named.includes(problemKey(problem)));
-    const warnings = [problemWarning(naming, named)].filter((warning) => warning !== "");
+    const unreadable = checkUnreadableLine(active, owed.named);
+    const warnings = [problemWarning(naming, named), unreadable].filter((warning) => warning !== "");
     const lead = warnings.join("\n\n");
     const capped = lead === "" ? HOOK_CAP : Math.max(0, HOOK_CAP - lead.length - 2 * warnings.length);
-    const brought = active.filter((memory) => memory.callInput !== void 0 && (owed.seen.includes(memory.id) || owedStop.includes(memory.id)));
-    const { parts, kept, settled } = fillChosen(brought, byId, [stopping ? Number.MAX_SAFE_INTEGER : capped], [], null, fullBlock, !stopping);
+    const refused = stopping || checkStop;
+    const brought = active.filter(
+      (memory) => memory.callInput !== void 0 && (owed.seen.includes(memory.id) || owedStop.includes(memory.id)) || owedCheck.includes(memory.id)
+    );
+    const held = new Set(owed.held ?? []);
+    const shortIds = new Set(owedCheck.filter((id) => held.has(id)));
+    const blockOf = (memory, map2) => [shortIds.has(memory.id) ? checkShortText(memory) : fullBlock(memory, map2), checkRuleLine(memory)].filter((text) => text !== "").join("\n");
+    const { parts, kept, settled } = fillChosen(brought, byId, [refused ? Number.MAX_SAFE_INTEGER : capped], [], null, blockOf, !refused);
     const whole2 = [lead, parts[0]].filter((text) => text !== "").join("\n\n");
     const stopped2 = stopping ? brought.filter((memory) => owedStop.includes(memory.id)).map((memory) => memory.id) : [];
-    if (stopping && REFUSAL_LEAD.length + 2 + whole2.length > REFUSAL_BOUND) {
-      const bounded = boundedStopText(brought, byId, lead, named);
-      return { ...bounded, named, claimed: [...owed.named], ...stopped2.length === 0 ? {} : { stopped: stopped2 } };
+    const checkStopped = checkStop ? brought.filter((memory) => owedCheck.includes(memory.id)).map((memory) => memory.id) : [];
+    const stops = { ...stopped2.length === 0 ? {} : { stopped: stopped2 }, ...checkStopped.length === 0 ? {} : { checkStopped } };
+    const because = checkStop ? CHECK_LEAD : REFUSAL_LEAD;
+    if (refused && because.length + 2 + whole2.length > REFUSAL_BOUND) {
+      const bounded = boundedStopText(brought, byId, lead, named, blockOf, because);
+      return { ...bounded, named, claimed: [...owed.named], ...stops };
     }
     return {
       text: whole2,
       arrived: arrivalsOf(kept.flat(), "full", named),
-      had: (stopping ? brought : [...kept.flat(), ...settled]).map((memory) => memory.id),
+      had: (refused ? brought : [...kept.flat(), ...settled]).map((memory) => memory.id),
       named,
       claimed: [...owed.named],
-      ...stopped2.length === 0 ? {} : { stopped: stopped2 }
+      ...stops
     };
   };
 }
-function boundedStopText(brought, byId, lead, named) {
+function checkUnreadableLine(active, owedKeys) {
+  const broken = active.filter((memory) => memory.checkUnreadable === true && owedKeys.includes(checkUnreadableKey(memory)));
+  if (broken.length === 0) return "";
+  const named = broken.map((memory) => `"${shownCut(memory.title, 80)}" (${shortId(memory.id)})`).join(", ");
+  const one = broken.length === 1;
+  return `WARNING: ${one ? "a memory" : `${broken.length} memories`} ${one ? "has a check that could not be read" : "have checks that could not be read"}, so ${one ? "it stops" : "they stop"} nothing until it is saved again: ${named}. Save the check again with update_memory.`;
+}
+function checkRuleLine(memory) {
+  const check2 = memory.check;
+  if (check2 === void 0) return "";
+  return `Its check, which stops a call that matches it: ${checkWords(check2, (text) => shownCut(text, 80))}`;
+}
+function checkShortText(memory) {
+  const check2 = memory.check;
+  return `${indexLine(memory)}${check2 === void 0 ? "" : ` \u2014 its check: ${checkWords(check2, (text) => shownCut(text, 80))}`} \u2014 read it whole: get_memory ${shortId(memory.id)}`;
+}
+function boundedStopText(brought, byId, lead, named, blockOf = fullBlock, because = REFUSAL_LEAD) {
   const ordered = [...brought].sort((a, b) => Number(b.readFirst === true) - Number(a.readFirst === true));
   const hint = (memory) => ` \u2014 not below: get_memory ${shortId(memory.id)}`;
   const build = (shown3, namesOnly) => {
     const names = ordered.map((memory) => `${indexLine(memory)}${shown3.has(memory.id) ? "" : hint(memory)}`).join("\n");
-    const bodies = ordered.filter((memory) => shown3.has(memory.id)).map((memory) => fullBlock(memory, byId)).join("\n\n");
+    const bodies = ordered.filter((memory) => shown3.has(memory.id)).map((memory) => blockOf(memory, byId)).join("\n\n");
     const close = shown3.size === ordered.length ? "" : namesOnly ? `This refusal names all ${ordered.length} memories and holds none of their whole texts: their names alone are longer than ${REFUSAL_BOUND} characters. Before you make this call again, read each one with get_memory, using its id.` : `The whole text of ${ordered.length - shown3.size} of these ${ordered.length} memories is not below. Before you make this call again, read each one marked "not below" with get_memory, using its id.`;
     return [lead, names, close, bodies].filter((part) => part !== "").join("\n\n");
   };
-  const fits = (shown3) => REFUSAL_LEAD.length + 2 + build(shown3, false).length <= REFUSAL_BOUND;
+  const fits = (shown3) => because.length + 2 + build(shown3, false).length <= REFUSAL_BOUND;
   const shown2 = /* @__PURE__ */ new Set();
   for (const memory of ordered) {
     const candidate = /* @__PURE__ */ new Set([...shown2, memory.id]);
@@ -48847,11 +49037,13 @@ function boundedStopText(brought, byId, lead, named) {
 }
 function inputAnswer(active, byId, problems, call, claim2) {
   if (call === "unjudged") return { text: claim2.answer.text, deny: false, arrived: claim2.answer.arrived };
-  const stopped2 = claim2.answer.stopped ?? [];
+  const checkStopped = claim2.answer.checkStopped ?? [];
+  const stopped2 = [...claim2.answer.stopped ?? [], ...checkStopped];
   const { text, arrived } = stopped2.length > 0 && !claim2.recorded ? inputSettle(active, byId, problems, call)({ seen: [...claim2.deliver], named: claim2.answer.claimed }) : claim2.answer;
   if (text === "") return { text, deny: false, arrived };
   const stop = claim2.recorded && stopped2.length > 0;
-  return { text: stop ? `${REFUSAL_LEAD}
+  const lead = claim2.recorded && checkStopped.length > 0 ? CHECK_LEAD : REFUSAL_LEAD;
+  return { text: stop ? `${lead}
 
 ${text}` : text, deny: stop, arrived };
 }
@@ -49343,7 +49535,7 @@ function nextWords(show, nothingElse) {
     // about something else, did not point Claude anywhere, so with a hurt the sentence names only the lists Claude passed.
     (hurt ? "Show the user each memory above that you passed in suspects or about as one that may have pointed you the other way, and never a memory above that you passed in neither list, which is named for its stops or for the user's words that it disturbs and is not a cause of the mistake, with the evidence exactly as given: " : "Show the user each memory above as one that may have pointed you the other way, with the evidence exactly as given: ") + 'its rule, when, at which moment and how it arrived, and their own correcting words marked as "your words, as Claude quoted them". Where a suspect has a ruleArrived apart from its arrived, say so: the rule is the text you read when that earlier arrival came, and the later arrival named in arrived brought none. A memory above whose didNotArrive is "did-not-arrive" is named as one that did not arrive when it should: say it as what the evidence suggests, never as a verdict, from the three sides (their correcting words, what reached you before the mistake, and the mistake itself). A memory whose didNotArrive is "may-have" may have arrived in what the record could not read: say that, never flatly that it did not arrive. Before you name any of them one that did not arrive, check whether you looked that memory up yourself in this conversation before the mistake, with get_memory or search_memories: if you did, its text was in front of you, so say you read it yourself and when, and that the record covers only what NeoCortex delivered; it is not one that did not arrive, and it is offered no moment. A memory with notHere does not hold at this place: say the condition beside it as the reason, and offer to widen its condition so it takes this place in, shown before and after with every other place it then reaches. A memory with placeUnknown carries what this place could not be read for: say that sentence, and propose no condition change on that reading. ' + // #510 S8, S117, S160: a memory whose arrival hurt opens with the table's own label, verbatim and in bold, and names
     // its evidence from the three sides; the stops and the moments are the record's, and the notes say what it leaves out.
-    (hurt ? `A memory above with stops or with disturbing opens its diagnosis with **arrives in a way that hurts**, verbatim and in bold, said as what the evidence suggests and never as a verdict: the user's correcting words, the calls it stopped (each with its tool and when, as stops gives them; never the call's own text, which the record does not keep), and how often and at which moments it arrived (arrived and moments, with noiseNote and stopNote saying what the record leaves out). A memory with disturbing and no arrival is named from the user's words alone: never say it did not arrive or that it does not disturb. Furthermore, where it arrives today is arrives, word for word. Every memory above with stops is diagnosed and offered its forms at this correction, whether or not the correction is about that stop. A stop is never left out because it did not cause, lead to or explain the mistake the user corrected: the hurt is the stop itself, not that mistake. A stop that worked as set, a guard doing its job, is still diagnosed and offered its forms, since the stop is the form it was set to have and the user may want another. For a memory with stops, say that stopping such a call once is the form it was set to have, so keeping it is an answer the user gives, never one you give for them by leaving its forms unoffered. Also start the therapy skill for each memory with stops, even when the correction is not about it. Offer only the forms that exist, each with what it gives up in plain words, and say which moment goes and which stays: a narrower cue (the tool and pattern or the phrases as they are and as proposed, with the calls or replies it then still meets and those it no longer does; at a writing call it still meets, it still stops that call once when the memory is set to be read first, and arrives beside the result when it is not, and at a reading call it arrives beside the result); taking back read first (the memory then stops no call: its cue stays, and at a call that changes something it then arrives beside the result, after the call ran, as it already does at a call that only reads; it gives up being read before the call, and it arrives as often as before, so say that it ends the stop and not the arrivals); a failure mark (it then arrives only when such a call fails, beside its error, after the call has run; a failure mark names one tool, so a call mark on several keeps only the one named and the offer says which are dropped); a reply mark (it then arrives at the end of a reply that says its phrase, after the call, never before it; show the phrase); its index line (it then arrives only as its one line at each session start, its text only when looked up; an on-demand memory then arrives at every start). Offer taking back read first only when this memory's arrives says such a call "is stopped once"; when the memory has stops and its arrives does not say that, say it stops no call any more, quoting arrives, and offer no take-back. When the user asks for it on any other memory, or on a rule, say before any write that it ends no stop and changes nothing in when the memory arrives. A form this memory already has is said as the moment kept, never as a second mark of that kind, and when it carries two or three marks only the one that hurt is replaced, each that stays named. A cue that cannot be made narrower without missing the call it is about is "none that fits", said as such. For a project memory, say the form changes it in this project only, and that it takes no condition. For a user memory, say before they answer that it changes in every place, not only this one, and where it then stops arriving. A memory with no mark has no cue to narrow: offer a narrower condition for a user memory, shown with the places it then no longer reaches, and for a project memory say "none that fits". For a rule, offer only another moment at which it still loads in full and arrives less often, or a narrower condition or file patterns, said as when and where it then loads; never a wording, and never a mark unless the user asks for one, in which case say beforehand that it stops being a rule and no longer loads in full. Say that Claude Code asks the user to confirm the change with what it affects, and on their decline nothing changes and you say so. On their yes, write it in one update_memory call, the mark that hurt passed null and the new form in the same call, so the moment that hurt is gone and the new one is there together; a rule goes through update_rule. Taking back read first is no mark and no new mark: pass readFirst false and no mark at all, so every mark it has stays as it is, in one update_memory call. Then say from when the stop ends: at the very next matching call that changes something, this turn included, in every agent; in an agent where this memory already stopped a call it has arrived there, so it arrives there again only as a memory that has already arrived here does (below), and in one that has not had it, such as a subagent, the call runs without a stop and the memory arrives beside its result. Say when the new mark first brings it, in both cases: a memory that has not arrived at a call, failure, read or reply in this conversation yet, also one whose moment hurt in an earlier session or in a subagent and that has not arrived here either, at the very next matching call, failure or reply, this turn included, with a reply mark waiting for their next message when this turn is already kept going once; a memory that has already arrived here only after the next session start, /clear or compaction, in a subagent that has not had it, or after a day in which NeoCortex brought nothing new here, a resume being no such start; a reply mark that has checked at least one but fewer than three of Claude's replies here brings the memory again at the next reply that says its words, as a new mark would; a new call mark on a memory set to be read first that has not stopped a call here yet stops the next matching call that can change something. Never say only that it waits for a new session, and never that it arrives at once for a memory that already arrived here, except by such a reply mark, which brings it at the next reply that says its words; a rule's new load moment holds from its next such moment. ` : "") + // #510 S126, S145 were answered into the skill's one line and the start's correction line (open points 3 (b), 5 (b)).
+    (hurt ? `A memory above with stops or with disturbing opens its diagnosis with **arrives in a way that hurts**, verbatim and in bold, said as what the evidence suggests and never as a verdict: the user's correcting words, the calls it stopped (each with its tool and when, as stops gives them; never the call's own text, which the record does not keep), and how often and at which moments it arrived (arrived and moments, with noiseNote and stopNote saying what the record leaves out). A memory with disturbing and no arrival is named from the user's words alone: never say it did not arrive or that it does not disturb. Furthermore, where it arrives today is arrives, word for word. Every memory above with stops is diagnosed and offered its forms at this correction, whether or not the correction is about that stop. A stop is never left out because it did not cause, lead to or explain the mistake the user corrected: the hurt is the stop itself, not that mistake. A stop that worked as set, a guard doing its job, is still diagnosed and offered its forms, since the stop is the form it was set to have and the user may want another. For a memory with stops, say that stopping such a call once is the form it was set to have, so keeping it is an answer the user gives, never one you give for them by leaving its forms unoffered. Also start the therapy skill for each memory with stops, even when the correction is not about it. Offer only the forms that exist, each with what it gives up in plain words, and say which moment goes and which stays: a narrower cue (the tool and pattern or the phrases as they are and as proposed, with the calls or replies it then still meets and those it no longer does; at a writing call it still meets, it still stops that call once when the memory is set to be read first, and arrives beside the result when it is not, and at a reading call it arrives beside the result); taking back read first (the memory then stops no call: its cue stays, and at a call that changes something it then arrives beside the result, after the call ran, as it already does at a call that only reads; it gives up being read before the call, and it arrives as often as before, so say that it ends the stop and not the arrivals); a failure mark (it then arrives only when such a call fails, beside its error, after the call has run; a failure mark names one tool, so a call mark on several keeps only the one named and the offer says which are dropped); a reply mark (it then arrives at the end of a reply that says its phrase, after the call, never before it; show the phrase); its index line (it then arrives only as its one line at each session start, its text only when looked up; an on-demand memory then arrives at every start). A check's stop has its own forms, and the check is the moment that goes there, never read first: offer to narrow its pattern or its unless, or to remove it with check: null, each saying which calls it then still stops and which it no longer does. Offer taking back read first only when this memory's arrives says such a call "is stopped once", which a memory with a check never says. When the memory has stops, no check, and its arrives does not say that, say it stops no call any more, quoting arrives, and offer no take-back; never say that of a memory with a check, whose stops continue. Where arrives names a check that stops the call (its own words, "is stopped before it runs"), offer the check's own forms and never taking back read first, since that ends no stop there. When the user asks for it on any other memory, or on a rule, say before any write that it ends no stop and changes nothing in when the memory arrives. A form this memory already has is said as the moment kept, never as a second mark of that kind, and when it carries two or three marks only the one that hurt is replaced, each that stays named. A cue that cannot be made narrower without missing the call it is about is "none that fits", said as such. For a project memory, say the form changes it in this project only, and that it takes no condition. For a user memory, say before they answer that it changes in every place, not only this one, and where it then stops arriving. A memory with no mark has no cue to narrow: offer a narrower condition for a user memory, shown with the places it then no longer reaches, and for a project memory say "none that fits". For a rule, offer only another moment at which it still loads in full and arrives less often, or a narrower condition or file patterns, said as when and where it then loads; never a wording, and never a mark unless the user asks for one, in which case say beforehand that it stops being a rule and no longer loads in full. Say that Claude Code asks the user to confirm the change with what it affects, and on their decline nothing changes and you say so. On their yes, write it in one update_memory call, the mark that hurt passed null and the new form in the same call, so the moment that hurt is gone and the new one is there together; a rule goes through update_rule. Taking back read first is no mark and no new mark: pass readFirst false and no mark at all, so every mark it has stays as it is, in one update_memory call. Then say from when the stop ends: at the very next matching call that changes something, this turn included, in every agent; in an agent where this memory already stopped a call it has arrived there, so it arrives there again only as a memory that has already arrived here does (below), and in one that has not had it, such as a subagent, the call runs without a stop and the memory arrives beside its result. Say when the new mark first brings it, in both cases: a memory that has not arrived at a call, failure, read or reply in this conversation yet, also one whose moment hurt in an earlier session or in a subagent and that has not arrived here either, at the very next matching call, failure or reply, this turn included, with a reply mark waiting for their next message when this turn is already kept going once; a memory that has already arrived here only after the next session start, /clear or compaction, in a subagent that has not had it, or after a day in which NeoCortex brought nothing new here, a resume being no such start; a reply mark that has checked at least one but fewer than three of Claude's replies here brings the memory again at the next reply that says its words, as a new mark would; a new call mark on a memory set to be read first that has not stopped a call here yet stops the next matching call that can change something. Never say only that it waits for a new session, and never that it arrives at once for a memory that already arrived here, except by such a reply mark, which brings it at the next reply that says its words; a rule's new load moment holds from its next such moment. ` : "") + // #510 S126, S145 were answered into the skill's one line and the start's correction line (open points 3 (b), 5 (b)).
     // #474 S5, How line 4: the diagnosis comes before any treatment, so the skill starts at the check's own answer and not
     // after the user picks one. Its allowed-tools are the reads, so starting it writes nothing (AC2).
     "Start the therapy skill for these memories now, before asking for a choice: it names the dysfunction each one shows, with the evidence for it, and only then the treatment it proposes. Then offer, in one line, to treat any of these memories now: the therapy skill makes the change it diagnosed there (words that say other than its why, an intent that no longer holds, or words that do not land) and rewords or reframes it with the user on their answer. Ask whether they want to treat it, sharpen it, delete it or dismiss the flag. Treat: write on their yes the wording you proposed in the skill, with the correcting words above added to its userWords, so the trail of what was said and what changed stays. For a rule, offer no treatment: the skill proposes no wording for a rule, so give the diagnosis and its evidence and say the user can change the rule itself on their own ask, which Claude Code asks them to confirm. Never write a rule wording for them. Sharpen: update_memory or update_rule with the words they give now, and show them the new rule beside those words. Delete: delete_memory or delete_rule as any delete is. Dismiss: one word, and say nothing more about that memory. A flag itself changes nothing, so settle nothing until they answer. If the work you corrected was a subagent's, say its own memories were not checked, and that whether a memory did not arrive cannot be told for its work."
@@ -50194,7 +50386,8 @@ function wordsIn(text) {
 }
 function memoryText(memory) {
   const earlier = (memory.trail ?? []).flatMap((entry) => [entry.title, entry.summary, entry.why, entry.body]);
-  return [memory.title, memory.summary, memory.why, memory.body, ...memory.userWords ?? [], ...earlier.filter((text) => text !== void 0)].join(String.fromCharCode(10));
+  const check2 = memory.check === void 0 ? [] : [memory.check.tool, memory.check.pattern, memory.check.unless ?? ""];
+  return [memory.title, memory.summary, memory.why, memory.body, ...memory.userWords ?? [], ...earlier.filter((text) => text !== void 0), ...check2].join(String.fromCharCode(10));
 }
 function leaks(text, names) {
   const words = wordsIn(text);
@@ -51953,10 +52146,16 @@ var markSchema2 = (patternWords) => external_exports.strictObject({
 });
 var FAILURE_MARK = markSchema2(FAILURE_PATTERN_WORDS);
 var CALL_MARK = markSchema2(CALL_PATTERN_WORDS);
+var CHECK_MARK = external_exports.strictObject({
+  tool: external_exports.string().describe("The tools whose calls this check judges, exactly as Claude Code names them, one or several separated by | such as Bash or Write|Edit. A call of another tool is never stopped by it"),
+  pattern: external_exports.string().describe("The glob a call's own input is matched against to say it breaks the rule: * matches any run of characters, every other character itself. Empty is refused, since it would stop every call of that tool"),
+  unless: external_exports.string().optional().describe("A second glob over the same text: a call whose own input matches it does not break the rule, judged over the very string the pattern matched, never over another of the call's fields")
+});
 var FAILURE_WORDS = "The failure this memory is about: it arrives when a tool call fails that way, once per agent, beside the tool's own error. The pattern is judged against the call's own input and never against the error's text. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a failed call of them, so it would never arrive. A rule cannot be marked about a failure yet: save the remedy as a memory that is no rule (index or on-demand) and mark that one.";
-var CALL_INPUT_WORDS = "The call this memory is about: it arrives in full at the first such call in each agent's context, and again after a compaction. It arrives beside the result of a write, an edit, a read or a skill, and of a call NeoCortex knows only reads (a command that only lists, shows or searches; an MCP tool whose name reads; a web search), so the call runs at once. Every other call it is about is stopped once with this memory as the reason, and the call made again runs, only when the memory is set to be read first; otherwise it arrives beside that call's result too, after the call ran. Set it unasked when a memory you save is about what Claude is about to run or write. The pattern is judged against the call's own input: a command, a write's content, an edit's new text, or a tool's whole input. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a call of them, so it would never arrive. A rule cannot carry it yet: save it as a memory that is no rule (index or on-demand).";
+var CALL_INPUT_WORDS = "The call this memory is about: it arrives in full at the first such call in each agent's context, and again after a compaction. It arrives beside the result of a write, an edit, a read or a skill, and of a call NeoCortex knows only reads (a command that only lists, shows or searches; an MCP tool whose name reads; a web search), so the call runs at once. Every other call it is about is stopped once with this memory as the reason, and the call made again runs, only when the memory is set to be read first and it has no check; otherwise it arrives beside that call's result too, after the call ran. Set it unasked when a memory you save is about what Claude is about to run or write. The pattern is judged against the call's own input: a command, a write's content, an edit's new text, or a tool's whole input. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a call of them, so it would never arrive. A rule cannot carry it yet: save it as a memory that is no rule (index or on-demand).";
+var CHECK_WORDS = "The calls that break this memory's rule: a tool and a pattern, as a call mark has, but judged by what this memory forbids rather than by what it is about. A call whose own input matches is stopped before it runs, every time, with this memory as the reason, whatever the call's kind, and a call made again unchanged after its stop runs once, while made again after that it is stopped again; a call it does not match runs, and this memory arrives as its call mark brings it. An `unless` pattern, when set, keeps a call from breaking the rule when it matches the same text the pattern matched: a call that matches it there is not stopped. It is judged against the call's own input only (a shell's command and the rest of its own input, a write's text, any other tool's input) and nothing is ever run: the patterns are compared, never executed. On a memory with a check, read first changes nothing: only a breaking call is stopped. A rule cannot carry it yet: save the remedy as a memory that is no rule. Left out, the memory keeps arriving as before; on an update, null removes it.";
 var REPLY_WORDS = `The situation in Claude's own reply this memory is about, as phrasings Claude would write ("tests pass", "all green", "ready to release"): at the end of a turn whose final reply says any one of them, the memory arrives as its title and summary and Claude checks that reply against what they say before the user acts. It checks at most three of Claude's replies in each agent's context, that first check included, so a later reply that says the words again is checked again until those three are used; a fourth brings nothing, and neither does a reply after the memory arrived at a call, a failure or a file in this context, until a compaction or /clear, or more than a day idle. Each time it checks, it costs one extra reply. Its why and body are not shown there, so state the rule in the summary: that is all the check can hold Claude to. Matched within one line of the reply, capitals ignored, * as any run of words; each phrase needs a letter or digit. Set it unasked when a memory you save is about something Claude says (a claim, a report, a conclusion). A rule cannot carry it yet: save it as a memory that is no rule (index or on-demand).`;
-var READ_FIRST_WORDS = `Whether this memory's rule must be read before a call it is about runs. True stops the first such call that can change something, once in each agent, so Claude reads the memory first, and the call made again runs; a call NeoCortex knows only reads is never stopped and gets the memory beside its result. Left out or false, the memory arrives beside the call's result, after it ran. On an update, null takes it back exactly as false does; a save takes true or false. Set it only when the user says the rule must be read before the call, such as "read this before you run that"; never set it on your own judgement. It applies only to a memory with a callInput mark. Set true, it takes effect at the next matching call in each agent, also one that already had the memory beside it: it stops that call, and an agent where it already stopped a call is not stopped again until that agent's context is compacted or cleared. Set back to false, it stops no call from then on.`;
+var READ_FIRST_WORDS = `Whether this memory's rule must be read before a call it is about runs. True stops the first such call that can change something, once in each agent, so Claude reads the memory first, and the call made again runs; a call NeoCortex knows only reads is never stopped and gets the memory beside its result. Left out or false, the memory arrives beside the call's result, after it ran. On an update, null takes it back exactly as false does; a save takes true or false. Set it only when the user says the rule must be read before the call, such as "read this before you run that"; never set it on your own judgement. It applies only to a memory with a callInput mark. Set true, it takes effect at the next matching call in each agent, also one that already had the memory beside it: it stops that call, and an agent where it already stopped a call is not stopped again until that agent's context is compacted or cleared. Set back to false, it stops no call from then on. On a memory with a check, read first changes nothing: only a breaking call is stopped.`;
 var READ_FIRST_ONLY_CALL = "This memory is not set to be read first in any way that changes anything: the choice applies only to a memory about a call that can bring it, and this memory has no call mark that can, so it arrives exactly as it did before.";
 var REPLY_MARK = external_exports.strictObject({
   phrases: external_exports.array(external_exports.string()).describe('The phrasings of the situation, any one of which brings the memory, such as ["tests pass", "all green"]')
@@ -52001,6 +52200,8 @@ var SAVE_INPUT = {
   callInput: CALL_MARK.optional().describe(CALL_INPUT_WORDS),
   // #528 How line 7: a save states the choice, so it takes true or false and refuses null, as `enforced` does.
   readFirst: external_exports.boolean().optional().describe(READ_FIRST_WORDS),
+  // #544: the calls that break this memory's rule; optional on a save, and its words are the smoke-tested CHECK_WORDS.
+  check: CHECK_MARK.optional().describe(CHECK_WORDS),
   reply: REPLY_MARK.optional().describe(REPLY_WORDS),
   userWords: userWordsInput.optional().describe(USER_WORDS_WORDS),
   reading: external_exports.string().trim().min(1).optional().describe(READING_WORDS)
@@ -52029,6 +52230,9 @@ var UPDATE_INPUT = {
   // #528 How line 7: an update takes null, which reads as false — the probe of zod 4.6.7 is what decided it, since
   // `.optional()` alone refuses null and an update answering null would otherwise get a schema error naming no way out.
   readFirst: external_exports.boolean().nullable().optional().describe(READ_FIRST_WORDS),
+  // #544: left out, the stored check stays; null removes it; a value replaces it whole, as every mark does. The words
+  // are CHECK_WORDS unchanged, since the schema descriptions of the two tools must be byte-identical (#544's own row).
+  check: CHECK_MARK.nullable().optional().describe(CHECK_WORDS),
   reply: REPLY_MARK.nullable().optional().describe(`${REPLY_WORDS} Left out, the stored mark stays; null removes it; a value replaces it whole.`),
   // #467: the new words join the stored ones, so the stored trail survives a correction (point 4 (a)); left out, the
   // stored words stay, as a mark does.
@@ -52331,7 +52535,12 @@ function createServer(deps) {
     }
     const calls = callStringsOf({ tool: named, json: json2 });
     const filePath = callPathOf(named, json2);
-    return { kind: "call", tool: named, calls, ...filePath === void 0 ? {} : { filePath } };
+    const checks = checkStringsOf({ tool: named, json: json2 });
+    return { kind: "call", tool: named, calls, checks, json: json2, ...filePath === void 0 ? {} : { filePath } };
+  };
+  const releaseKeyOf = (call) => {
+    if (call === "unjudged") return void 0;
+    return createHash5("sha256").update(releaseKeyText(call.tool, call.json ?? "")).digest("hex");
   };
   const upgraded = deps.upgrade === void 0 ? Promise.resolve() : Promise.resolve().then(deps.upgrade).then(
     () => void 0,
@@ -52687,6 +52896,7 @@ ${TRACK_LOST_LINE}`;
     const condition = canonicalCondition(args2.appliesWhen);
     const mark = canonicalMark(args2.failure === void 0 || args2.failure === null ? void 0 : args2.failure, "failure");
     const callMark = canonicalMark(args2.callInput === void 0 || args2.callInput === null ? void 0 : args2.callInput, "callInput");
+    const check2 = canonicalCheck(args2.check ?? void 0);
     const replyMark = canonicalReply(args2.reply ?? void 0);
     const memory = {
       id: newId(),
@@ -52711,6 +52921,9 @@ ${TRACK_LOST_LINE}`;
       // #528 How line 9: the choice is stored whatever the memory is, so a memory with no call mark keeps it for the day
       // it gets one; the answer says it changes nothing here (S38, S39), and no refusal is added.
       ...args2.readFirst === true ? { readFirst: true } : {},
+      // #544: the check in its one form; absent when the call gives none, so a memory saved without one keeps exactly
+      // the 2.6 keys and stops no call.
+      ...check2 === void 0 ? {} : { check: check2 },
       // #485: the reply mark in its one form; an unusable one never gets here (unusableMarkProblems refuses it, S42).
       ...replyMark === void 0 ? {} : { reply: replyMark },
       // #467: a save takes the words as its call gives them, trimmed, with no empty entry. The reading is never stored:
@@ -52724,6 +52937,9 @@ ${TRACK_LOST_LINE}`;
       ...conditionProblems(memory, void 0, resolution.current, memories),
       ...markProblems(memory, void 0, true, memories),
       ...unusableMarkProblems(args2),
+      // #544 S25: judged on the argument as the call gives it, never on the canonical form, since `canonicalCheck` drops a
+      // check that names no tool: a refusal that read the record would let that save through unmarked (#466 S44's rule).
+      ...checkProblems(args2.check ?? void 0),
       ...validateLinks(memory, memories)
     ];
     if (errors.length > 0) return fail(errors.join("; "));
@@ -52828,6 +53044,7 @@ ${TRACK_LOST_LINE}`;
     const mark = args2.failure === void 0 ? previous.failure : canonicalMark(args2.failure ?? void 0, "failure");
     const callMark = args2.callInput === void 0 ? previous.callInput : canonicalMark(args2.callInput ?? void 0, "callInput");
     const replyMark = args2.reply === void 0 ? previous.reply : canonicalReply(args2.reply ?? void 0);
+    const check2 = args2.check === void 0 ? previous.check : canonicalCheck(args2.check ?? void 0);
     const memory = {
       id: previous.id,
       scope: kind === "project" ? deps.session.project : deps.session.user,
@@ -52849,6 +53066,8 @@ ${TRACK_LOST_LINE}`;
       ...mark === void 0 ? {} : { failure: mark },
       ...callMark === void 0 ? {} : { callInput: callMark },
       ...replyMark === void 0 ? {} : { reply: replyMark },
+      // #544: the check as this write leaves it; absent when it has none, so the record keeps exactly the 2.6 keys.
+      ...check2 === void 0 ? {} : { check: check2 },
       // #528 How line 7: left out, the stored choice stays, so any other change keeps it; `null` reads as `false`, which
       // is why the answer for a memory thus taken back is byte-identical to one that never had it (AC5, S34). NOT `??`:
       // it treats `null` as absent and would keep the stored `true`, which is the defect the TestWriter's S34 row found.
@@ -52873,6 +53092,9 @@ ${TRACK_LOST_LINE}`;
       ...move2 === void 0 ? [] : [move2],
       ...markProblems(memory, previous),
       ...unusableMarkProblems(args2),
+      // #544 S25: judged on the argument, as the save's is; a check this call leaves alone is never refused for what a
+      // hand edit stored, since only what a call brings is judged (the stored mark's own rule).
+      ...checkProblems(args2.check ?? void 0),
       ...validateLinks({ ...memory, supersedes: checked("supersedes"), overrides: checked("overrides") }, memories)
     ];
     if (errors.length > 0) return fail(errors.join("; "));
@@ -52941,7 +53163,7 @@ ${TRACK_LOST_LINE}`;
     "get_memory",
     {
       title: "Get a NeoCortex memory",
-      description: `The full memory by id or 8-character short id, with whether it is active, expired, replaced or overridden, or not here (it exists and is valid, but its condition does not hold at this place; the text still comes back). ownMoment says whether it has a moment of its own: a call, failure or reply mark that can fire, so it arrives before a mistake or beside its result. False while a mark still shows means that mark can never fire. The therapy sitting reads it to tell a memory that reaches Claude only as its title apart from one that arrives at its own cue. arrives, on a memory with a call mark, says in words how that call arrives: "is stopped once" only when the memory is set to be read first and its tool is one whose call can change something, and beside the result otherwise. The therapy sitting reads it instead of judging from the tool name which calls stop. A rewritten memory lists its ${TRAIL_SHOWN} newest earlier wordings, each body as its length, and counts the older ones; wording reads any earlier wording whole, listed or counted: 1 is the oldest.`,
+      description: `The full memory by id or 8-character short id, with whether it is active, expired, replaced or overridden, or not here (it exists and is valid, but its condition does not hold at this place; the text still comes back). ownMoment says whether it has a moment of its own: a call, failure or reply mark that can fire, so it arrives before a mistake or beside its result. False while a mark still shows means that mark can never fire. The therapy sitting reads it to tell a memory that reaches Claude only as its title apart from one that arrives at its own cue. arrives, on a memory with a call mark, says in words how that call arrives: "is stopped once" only when the memory is set to be read first, has no check, and its tool is one whose call can change something; "is stopped before it runs" when the memory has a check that stops the calls matching it; and beside the result otherwise. The therapy sitting reads it instead of judging from the tool name which calls stop. A rewritten memory lists its ${TRAIL_SHOWN} newest earlier wordings, each body as its length, and counts the older ones; wording reads any earlier wording whole, listed or counted: 1 is the oldest.`,
       inputSchema: {
         id: ID,
         wording: external_exports.number().int().min(1).optional().describe(
@@ -53411,7 +53633,12 @@ ${TRACK_LOST_LINE}`;
           return { content: [{ type: "text", text: hookOutput(event, unjudgedInputWarning(missing)) }] };
         }
         const inputCase = callInput === void 0 ? void 0 : callInput;
-        const inputClaim = inputCase === void 0 ? void 0 : await claimed(key, inputAsk(delivery.resolution.active, delivery.problems, inputCase), inputSettle(delivery.resolution.active, delivery.resolution.byId, delivery.problems, inputCase));
+        const checksInStore = delivery.resolution.active.some((memory) => memory.check !== void 0 || memory.checkUnreadable === true);
+        const inputClaim = inputCase === void 0 ? void 0 : await claimed(
+          key,
+          inputAsk(delivery.resolution.active, delivery.problems, inputCase, checksInStore ? releaseKeyOf(inputCase) : void 0),
+          inputSettle(delivery.resolution.active, delivery.resolution.byId, delivery.problems, inputCase)
+        );
         const inputAnswerHere = inputCase === void 0 || inputClaim === void 0 ? void 0 : inputAnswer(delivery.resolution.active, delivery.resolution.byId, delivery.problems, inputCase, inputClaim);
         const replyMarked = delivery.resolution.active.some(hasReplyMark);
         if (replyMarked && event === "UserPromptSubmit" && deps.once !== void 0 && key.session !== "") {
@@ -54308,7 +54535,12 @@ function entryOf(memory) {
     ...shownCondition(memory),
     // #528 How line 8: only `true` is shown, so an answer about a memory never set is byte-identical to today's and a
     // call that only sets the field is not read as a no-op (AC5, S28).
-    ...memory.readFirst === true ? { readFirst: true } : {}
+    ...memory.readFirst === true ? { readFirst: true } : {},
+    // #544 S20: the check shows wherever a memory shows, as its marks do (#459 S38, #466 S45), each user string through
+    // shownText; absent when the memory carries none, so an answer about one is byte-identical to today's. A record whose
+    // stored check could not be read says so instead of showing a check it does not have (S28).
+    ...memory.check === void 0 ? {} : { check: { ...memory.check, tool: shownText(memory.check.tool), pattern: shownText(memory.check.pattern), ...memory.check.unless === void 0 ? {} : { unless: shownText(memory.check.unless) } } },
+    ...memory.checkUnreadable === true ? { checkUnreadable: true } : {}
   };
 }
 function inPlayAnswer(input2) {
@@ -54710,7 +54942,7 @@ function logsOptionsFromEnv(env, home, placeDir, platform = process.platform) {
 
 // src/store.ts
 var import_yaml4 = __toESM(require_dist(), 1);
-import { createHash as createHash5, randomBytes, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash6, randomBytes, randomUUID as randomUUID3 } from "node:crypto";
 import { realpathSync as realpathSync2 } from "node:fs";
 import { link, lstat, mkdir as mkdir2, open as open3, readdir as readdir3, readFile as readFile4, rename as rename2, rm as rm2, rmdir, stat as stat4, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
@@ -54764,7 +54996,7 @@ function userLockBase(warn = () => {
 }
 function revisionOf(text) {
   const unmarked2 = text.startsWith(BYTE_ORDER_MARK3) ? text.slice(BYTE_ORDER_MARK3.length) : text;
-  return createHash5("sha256").update(unmarked2.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
+  return createHash6("sha256").update(unmarked2.replace(/\r\n/g, "\n")).digest("hex").slice(0, 16);
 }
 var FileStore = class {
   root;
@@ -55345,7 +55577,7 @@ var FileStore = class {
     if (this.locks === void 0) {
       const real = realpathSync2.native(this.root);
       const key = process.platform === "win32" ? real.toLowerCase() : real;
-      this.locks = join6(this.lockBase, createHash5("sha256").update(key).digest("hex").slice(0, 16));
+      this.locks = join6(this.lockBase, createHash6("sha256").update(key).digest("hex").slice(0, 16));
     }
     return this.locks;
   }

@@ -2,6 +2,15 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.2.0 - 2026-12-03
+
+- A memory can now carry a check: the calls that break its rule, as a tool and a pattern, with an optional `unless`
+  pattern. Every call that breaks the rule is stopped before it runs, with the memory as the reason, each time it is
+  made and not only the first time in a session, also a call that only reads. Making the same call again unchanged
+  right after its stop, with no call run in between, lets it run. Calls that keep the rule run as before, and read
+  first changes nothing on a memory with a check. Set it with `check` on `save_memory` or `update_memory`; a rule
+  cannot carry one yet.
+
 ## 1.1.0 - 2026-12-03
 
 - A memory with a reply mark now checks up to three of Claude's replies in one agent's context, the first check

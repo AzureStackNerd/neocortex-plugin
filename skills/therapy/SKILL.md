@@ -197,10 +197,14 @@ One offer per treatment, each answered on its own. Show before and after, so the
     being read before the call, and it arrives as often as before, so say that it ends the stop and not the arrivals.
     Offer it only where a stop exists, read from the one field that says so in both starts. At a correction: when the
     check's `arrives` for that memory says such a call "is stopped once", which it says only for a memory set to be
-    read first; when the memory has stops and `arrives` does not say that, say it stops no call any more. In the sitting
-    the user started: when `get_memory`'s `arrives` says the same words. Never judge it from the tool's name: `arrives`
-    is where NeoCortex has already decided, and it alone knows which calls stop. When the user asks for it on any other
-    memory, or on a rule, say before any write that it ends no stop and changes nothing in when the memory arrives.
+    read first that has no check; when the memory has stops, no check, and `arrives` does not say that, say it stops no
+    call any more. Never say that of a memory with a check, whose stops continue. In the sitting the user started: when
+    `get_memory`'s `arrives` says the same words. A memory with a check never says "is stopped once", since there read
+    first decides nothing: where `arrives` says the check stops the call ("is stopped before it runs"), offer the
+    check's own forms instead — narrow its pattern or its `unless`, or remove it with `check: null` — and never taking
+    back read first, which would end no stop there. Never judge it from the tool's name: `arrives` is where NeoCortex
+    has already decided, and it alone knows which calls stop. When the user asks for it on any other memory, or on a
+    rule, say before any write that it ends no stop and changes nothing in when the memory arrives.
   - **A failure mark**, in place of a call mark: the memory then arrives only when such a call fails, beside its error,
     after the call has run, and never at a call that succeeds. A failure mark names one tool, so a call mark on more
     than one (`Write|Edit`) keeps only the one named, and the offer says which are dropped.

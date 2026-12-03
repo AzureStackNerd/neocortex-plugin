@@ -195,6 +195,14 @@ when the memory is set to be **read first** (`readFirst: true`), your choice per
 every memory saved before that choice existed. A refusal's reason is not held to the 10,000 characters a hook's context
 gets, so every memory about that call is in it: within 40,000 characters each memory's whole text is in the refusal, and
 past that every memory is still named with its rule while the whole text of any not shown is one `get_memory` call away.
+A memory may carry a **check** (`check: {tool, pattern, unless?}`) instead of, or beside, its call mark: the calls that
+break its rule. A call the check names is **stopped before it runs**, every time, with the memory as the reason — also
+one NeoCortex knows only reads — and the same call made again unchanged, right away, runs, so a wrong stop costs one
+repeat; made again after another call that ran, it breaks the rule again and is stopped again, so "right away" is
+meant literally. On a
+memory with a check, read first changes nothing: only a breaking call is stopped. A check is refused on a rule, changed
+and removed with `update_memory` (`check: null` takes it back), and a move to another scope reads its text with the
+leak check as it reads the rest of the memory.
 Its `tool` may name several tools separated by `|`, such as
 `Write|Edit|MultiEdit|NotebookEdit`, so one memory about written words arrives at every kind of write. A memory that
 merely mentions a command is not marked about it, a call the mark is not about brings nothing, and a rule cannot carry
@@ -444,8 +452,10 @@ beside the result after the call ran; it gives up being read before the call, an
 a failure mark (it then arrives only when such a call fails, beside its error,
 after the call has run), a reply mark (at the end of a reply that says its phrase, after the call), or its index line
 (it then arrives only as its one line at each session start, its text only when looked up). Taking back read first is
-offered only where there is a stop to end: a memory set to be read first whose cue is a call on a shell or on a tool
-that can change something, which the correction check's words for that memory say as "is stopped once". A form the
+offered only where there is a stop to end: a memory set to be read first with no check, whose cue is a call on a shell
+or on a tool that can change something, which the correction check's words for that memory say as "is stopped once".
+Where the memory's check is what stops the call, the offer is to narrow that check or to remove it (`check: null`) and
+never to take back read first, which ends no stop there. A form the
 memory already has is said as the moment kept, never as a second mark of that kind, and a memory with two or three marks
 keeps the ones that did not hurt. A **rule** is offered another moment at which it still loads in full, or a narrower
 condition, and never a wording; Claude Code asks you to confirm it with what it affects, and a mark or its index line
