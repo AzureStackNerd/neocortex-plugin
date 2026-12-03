@@ -38112,6 +38112,7 @@ function messageOf(error62) {
 var MOMENTS = ["index", "full", "startup", "prompt", "edit", "read", "search", "subagent", "failure", "input", "reply"];
 var INDEX_PART_BUDGETS = [1e4, 1e4, 5e3];
 var FULL_PART_BUDGETS = [1e4, 1e4];
+var REPLY_CHECKS_MAX = 3;
 var START_HOOK_ENV = "NEOCORTEX_START_HOOK";
 var STATUS_PLUGIN_ENV = "NEOCORTEX_STATUS_PLUGIN";
 var HOOK_EVENTS = ["SessionStart", "SubagentStart", "UserPromptSubmit", "PreToolUse", "PostToolUseFailure", "Stop", "SubagentStop"];
@@ -38172,6 +38173,21 @@ var OnceBusyError = class extends Error {
 function idsOf(value) {
   return new Set(Array.isArray(value) ? value.filter((one) => typeof one === "string") : []);
 }
+function checksOf(row) {
+  const value = row?.checks;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function seeded(row) {
+  if (row === void 0 || checksOf(row) !== void 0) return row;
+  return { ...row, checks: Object.fromEntries([...idsOf(row.seen)].map((id) => [id, 1])) };
+}
+function checksIn(row, id, max) {
+  const checks = checksOf(row);
+  if (checks === void 0) return idsOf(row?.seen).has(id) ? 1 : 0;
+  if (!Object.hasOwn(checks, id)) return 0;
+  const value = checks[id];
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? Math.min(value, max) : 1;
+}
 function rowsOf(text) {
   const rows = /* @__PURE__ */ new Map();
   let parsed;
@@ -38197,11 +38213,13 @@ var FileOnce = class {
   busyMs;
   now;
   readText;
+  writeText;
   constructor(options) {
     this.folder = options.folder;
     this.busyMs = options.busyMs ?? ONCE_BUSY_MS;
     this.now = options.now ?? (() => Date.now());
     this.readText = options.readText ?? ((path) => readFile2(path, "utf8"));
+    this.writeText = options.writeText ?? ((path, text) => writeFile(path, text, "utf8"));
   }
   /**
    * Marks as had what a moment's fill says it delivered, and answers what this call brings (#492 How line 3).
@@ -38230,25 +38248,41 @@ var FileOnce = class {
         const seenBefore = idsOf(row?.seen);
         const namedBefore = idsOf(row?.named);
         const owed = ask.seen.filter((id) => !seenBefore.has(id));
+        const max = ask.checksUnder;
+        const rechecks = max === void 0 ? [] : ask.seen.filter((id) => seenBefore.has(id) && checksIn(row, id, max) >= 1 && checksIn(row, id, max) < max);
+        const candidates = max === void 0 ? owed : [...owed, ...rechecks];
         const stoppedBefore = idsOf(row?.stopped);
         const stopping = (ask.stopping ?? []).filter((id) => !stoppedBefore.has(id));
-        const answer = settle2({ seen: owed, named: ask.named.filter((id) => !namedBefore.has(id)), ...stopping.length === 0 ? {} : { stopping } });
+        const answer = settle2({ seen: candidates, named: ask.named.filter((id) => !namedBefore.has(id)), ...stopping.length === 0 ? {} : { stopping } });
         const had = answer.had.filter((id) => owed.includes(id));
         const keys = answer.claimed ?? answer.named ?? [];
         const named = keys.filter((key2) => !namedBefore.has(key2));
-        const deliver = /* @__PURE__ */ new Set([...owed, ...stopping]);
+        const placed = max === void 0 ? [] : answer.checked ?? [];
+        const checked = placed.filter((id) => rechecks.includes(id));
+        const checksAfter = /* @__PURE__ */ new Map();
+        if (max !== void 0) {
+          for (const id of had) if (placed.includes(id)) checksAfter.set(id, 1);
+          for (const id of checked) checksAfter.set(id, checksIn(row, id, max) + 1);
+        }
+        const deliver = /* @__PURE__ */ new Set([...owed, ...stopping, ...checked]);
         const stopped2 = (answer.stopped ?? []).filter((id) => stopping.includes(id));
         const holds = ask.turn !== void 0 && answer.holds === true;
-        if (had.length === 0 && named.length === 0 && stopped2.length === 0 && !holds) return { deliver, recorded: true, answer };
+        if (had.length === 0 && named.length === 0 && stopped2.length === 0 && !holds && checksAfter.size === 0) return { deliver, recorded: true, answer };
+        const base = seeded(row) ?? {};
+        const checks = { ...checksOf(base) ?? {} };
+        for (const [id, count2] of checksAfter) checks[id] = count2;
         const agents = rows.get(key.session) ?? /* @__PURE__ */ new Map();
         agents.set(key.agent, {
-          ...row,
+          ...base,
           seen: [...seenBefore, ...had],
           named: [...namedBefore, ...named],
           // #528 How line 3: a stop joins `stopped`, so the call made again runs; a call that was not stopped adds nothing.
           ...stopped2.length === 0 ? {} : { stopped: [...stoppedBefore, ...stopped2] },
           updated: new Date(this.now()).toISOString(),
-          ...holds ? { held: true } : {}
+          ...holds ? { held: true } : {},
+          // #543: every write carries `checks` — the seeded row's own entries, plus a reply's new counts — so a row this
+          // release creates holds `{}` and a 1.0.0 row keeps its one check per held memory from its first write on.
+          checks
         });
         rows.set(key.session, agents);
         const written = await this.write(rows, key).then(() => true, () => false);
@@ -38291,7 +38325,7 @@ var FileOnce = class {
         if (rows === void 0) throw new Error(`the once record ${this.path(FILE)} cannot be read`);
         const row = rows.get(key.session)?.get(key.agent);
         if (row === void 0 || row.held !== true) return;
-        const { held: _held, ...rest } = row;
+        const { held: _held, ...rest } = seeded(row) ?? row;
         rows.get(key.session)?.set(key.agent, rest);
         await this.write(rows, key);
       },
@@ -38311,7 +38345,7 @@ var FileOnce = class {
         const rows = await this.read();
         if (rows === void 0) throw new Error(`the once record ${this.path(FILE)} cannot be read`);
         const agents = rows.get(key.session) ?? /* @__PURE__ */ new Map();
-        const { held: _held, ...rest } = this.live(agents.get(key.agent)) ?? {};
+        const { held: _held, ...rest } = seeded(this.live(agents.get(key.agent))) ?? {};
         agents.set(key.agent, { ...rest, started: true, updated: new Date(this.now()).toISOString() });
         rows.set(key.session, agents);
         await this.write(rows, key);
@@ -38396,8 +38430,8 @@ var FileOnce = class {
     }
     const temp = this.path(`${FILE}.${process.pid}.tmp`);
     try {
-      await writeFile(temp, `${JSON.stringify({ formatVersion: ONCE_FORMAT, sessions }, null, 2)}
-`, "utf8");
+      await this.writeText(temp, `${JSON.stringify({ formatVersion: ONCE_FORMAT, sessions }, null, 2)}
+`);
       await rename(temp, this.path(FILE));
     } finally {
       await rm(temp, { force: true }).catch(() => void 0);
@@ -46506,7 +46540,7 @@ var EMPTY_COMPLETION_RESULT = {
 // package.json
 var package_default = {
   name: "neocortex",
-  version: "1.0.0",
+  version: "1.1.0",
   private: true,
   license: "UNLICENSED",
   description: "Central memory for Claude Code: an MCP server and hook commands over memory files, delivering each memory at its own moment.",
@@ -48830,7 +48864,7 @@ function replyLead(event) {
 function replyAsk(active, problems, reply, turn) {
   if (!active.some(hasReplyMark)) return { seen: [], named: [] };
   const seen = active.filter((memory) => matchesReply({ phrases: replyPhrases(memory) }, reply)).map((memory) => memory.id);
-  return { seen, named: problems.map(problemKey), turn };
+  return { seen, named: problems.map(problemKey), turn, checksUnder: REPLY_CHECKS_MAX };
 }
 function hasReplyMark(memory) {
   return replyPhrases(memory).length > 0;
@@ -48844,7 +48878,11 @@ function replySettle(active, byId, problems, event) {
     const naming = problems.filter((problem) => owed.named.includes(problemKey(problem)));
     const userLine = problemLine(naming, named);
     const lead = replyLead(event);
-    const brought = active.filter((memory) => owed.seen.includes(memory.id));
+    const byIdIn = new Map(active.map((memory) => [memory.id, memory]));
+    const brought = owed.seen.flatMap((id) => {
+      const memory = byIdIn.get(id);
+      return memory === void 0 ? [] : [memory];
+    });
     const blockOf = (memory) => indexLine(memory);
     const { parts, kept, settled } = fillChosen(brought, byId, [Math.max(0, HOOK_CAP - lead.length - 2)], [], null, blockOf, true);
     const body = parts[0] ?? "";
@@ -48861,7 +48899,9 @@ ${body}`;
       named,
       claimed: [...owed.named],
       userLine,
-      holds: text !== ""
+      holds: text !== "",
+      // #543 How line 5: what really reached Claude, which is what the once counts; a memory that did not fit is not here.
+      checked: kept.flat().map((memory) => memory.id)
     };
   };
 }
@@ -49303,7 +49343,7 @@ function nextWords(show, nothingElse) {
     // about something else, did not point Claude anywhere, so with a hurt the sentence names only the lists Claude passed.
     (hurt ? "Show the user each memory above that you passed in suspects or about as one that may have pointed you the other way, and never a memory above that you passed in neither list, which is named for its stops or for the user's words that it disturbs and is not a cause of the mistake, with the evidence exactly as given: " : "Show the user each memory above as one that may have pointed you the other way, with the evidence exactly as given: ") + 'its rule, when, at which moment and how it arrived, and their own correcting words marked as "your words, as Claude quoted them". Where a suspect has a ruleArrived apart from its arrived, say so: the rule is the text you read when that earlier arrival came, and the later arrival named in arrived brought none. A memory above whose didNotArrive is "did-not-arrive" is named as one that did not arrive when it should: say it as what the evidence suggests, never as a verdict, from the three sides (their correcting words, what reached you before the mistake, and the mistake itself). A memory whose didNotArrive is "may-have" may have arrived in what the record could not read: say that, never flatly that it did not arrive. Before you name any of them one that did not arrive, check whether you looked that memory up yourself in this conversation before the mistake, with get_memory or search_memories: if you did, its text was in front of you, so say you read it yourself and when, and that the record covers only what NeoCortex delivered; it is not one that did not arrive, and it is offered no moment. A memory with notHere does not hold at this place: say the condition beside it as the reason, and offer to widen its condition so it takes this place in, shown before and after with every other place it then reaches. A memory with placeUnknown carries what this place could not be read for: say that sentence, and propose no condition change on that reading. ' + // #510 S8, S117, S160: a memory whose arrival hurt opens with the table's own label, verbatim and in bold, and names
     // its evidence from the three sides; the stops and the moments are the record's, and the notes say what it leaves out.
-    (hurt ? `A memory above with stops or with disturbing opens its diagnosis with **arrives in a way that hurts**, verbatim and in bold, said as what the evidence suggests and never as a verdict: the user's correcting words, the calls it stopped (each with its tool and when, as stops gives them; never the call's own text, which the record does not keep), and how often and at which moments it arrived (arrived and moments, with noiseNote and stopNote saying what the record leaves out). A memory with disturbing and no arrival is named from the user's words alone: never say it did not arrive or that it does not disturb. Furthermore, where it arrives today is arrives, word for word. Every memory above with stops is diagnosed and offered its forms at this correction, whether or not the correction is about that stop. A stop is never left out because it did not cause, lead to or explain the mistake the user corrected: the hurt is the stop itself, not that mistake. A stop that worked as set, a guard doing its job, is still diagnosed and offered its forms, since the stop is the form it was set to have and the user may want another. For a memory with stops, say that stopping such a call once is the form it was set to have, so keeping it is an answer the user gives, never one you give for them by leaving its forms unoffered. Also start the therapy skill for each memory with stops, even when the correction is not about it. Offer only the forms that exist, each with what it gives up in plain words, and say which moment goes and which stays: a narrower cue (the tool and pattern or the phrases as they are and as proposed, with the calls or replies it then still meets and those it no longer does; at a writing call it still meets, it still stops that call once when the memory is set to be read first, and arrives beside the result when it is not, and at a reading call it arrives beside the result); taking back read first (the memory then stops no call: its cue stays, and at a call that changes something it then arrives beside the result, after the call ran, as it already does at a call that only reads; it gives up being read before the call, and it arrives as often as before, so say that it ends the stop and not the arrivals); a failure mark (it then arrives only when such a call fails, beside its error, after the call has run; a failure mark names one tool, so a call mark on several keeps only the one named and the offer says which are dropped); a reply mark (it then arrives at the end of a reply that says its phrase, after the call, never before it; show the phrase); its index line (it then arrives only as its one line at each session start, its text only when looked up; an on-demand memory then arrives at every start). Offer taking back read first only when this memory's arrives says such a call "is stopped once"; when the memory has stops and its arrives does not say that, say it stops no call any more, quoting arrives, and offer no take-back. When the user asks for it on any other memory, or on a rule, say before any write that it ends no stop and changes nothing in when the memory arrives. A form this memory already has is said as the moment kept, never as a second mark of that kind, and when it carries two or three marks only the one that hurt is replaced, each that stays named. A cue that cannot be made narrower without missing the call it is about is "none that fits", said as such. For a project memory, say the form changes it in this project only, and that it takes no condition. For a user memory, say before they answer that it changes in every place, not only this one, and where it then stops arriving. A memory with no mark has no cue to narrow: offer a narrower condition for a user memory, shown with the places it then no longer reaches, and for a project memory say "none that fits". For a rule, offer only another moment at which it still loads in full and arrives less often, or a narrower condition or file patterns, said as when and where it then loads; never a wording, and never a mark unless the user asks for one, in which case say beforehand that it stops being a rule and no longer loads in full. Say that Claude Code asks the user to confirm the change with what it affects, and on their decline nothing changes and you say so. On their yes, write it in one update_memory call, the mark that hurt passed null and the new form in the same call, so the moment that hurt is gone and the new one is there together; a rule goes through update_rule. Taking back read first is no mark and no new mark: pass readFirst false and no mark at all, so every mark it has stays as it is, in one update_memory call. Then say from when the stop ends: at the very next matching call that changes something, this turn included, in every agent; in an agent where this memory already stopped a call it has arrived there, so it arrives there again only as a memory that has already arrived here does (below), and in one that has not had it, such as a subagent, the call runs without a stop and the memory arrives beside its result. Say when the new mark first brings it, in both cases: a memory that has not arrived at a call, failure, read or reply in this conversation yet, also one whose moment hurt in an earlier session or in a subagent and that has not arrived here either, at the very next matching call, failure or reply, this turn included, with a reply mark waiting for their next message when this turn is already kept going once; a memory that has already arrived here only after the next session start, /clear or compaction, in a subagent that has not had it, or after a day in which NeoCortex brought nothing new here, a resume being no such start; a new call mark on a memory set to be read first that has not stopped a call here yet stops the next matching call that can change something. Never say only that it waits for a new session, and never that it arrives at once for a memory that already arrived here; a rule's new load moment holds from its next such moment. ` : "") + // #510 S126, S145 were answered into the skill's one line and the start's correction line (open points 3 (b), 5 (b)).
+    (hurt ? `A memory above with stops or with disturbing opens its diagnosis with **arrives in a way that hurts**, verbatim and in bold, said as what the evidence suggests and never as a verdict: the user's correcting words, the calls it stopped (each with its tool and when, as stops gives them; never the call's own text, which the record does not keep), and how often and at which moments it arrived (arrived and moments, with noiseNote and stopNote saying what the record leaves out). A memory with disturbing and no arrival is named from the user's words alone: never say it did not arrive or that it does not disturb. Furthermore, where it arrives today is arrives, word for word. Every memory above with stops is diagnosed and offered its forms at this correction, whether or not the correction is about that stop. A stop is never left out because it did not cause, lead to or explain the mistake the user corrected: the hurt is the stop itself, not that mistake. A stop that worked as set, a guard doing its job, is still diagnosed and offered its forms, since the stop is the form it was set to have and the user may want another. For a memory with stops, say that stopping such a call once is the form it was set to have, so keeping it is an answer the user gives, never one you give for them by leaving its forms unoffered. Also start the therapy skill for each memory with stops, even when the correction is not about it. Offer only the forms that exist, each with what it gives up in plain words, and say which moment goes and which stays: a narrower cue (the tool and pattern or the phrases as they are and as proposed, with the calls or replies it then still meets and those it no longer does; at a writing call it still meets, it still stops that call once when the memory is set to be read first, and arrives beside the result when it is not, and at a reading call it arrives beside the result); taking back read first (the memory then stops no call: its cue stays, and at a call that changes something it then arrives beside the result, after the call ran, as it already does at a call that only reads; it gives up being read before the call, and it arrives as often as before, so say that it ends the stop and not the arrivals); a failure mark (it then arrives only when such a call fails, beside its error, after the call has run; a failure mark names one tool, so a call mark on several keeps only the one named and the offer says which are dropped); a reply mark (it then arrives at the end of a reply that says its phrase, after the call, never before it; show the phrase); its index line (it then arrives only as its one line at each session start, its text only when looked up; an on-demand memory then arrives at every start). Offer taking back read first only when this memory's arrives says such a call "is stopped once"; when the memory has stops and its arrives does not say that, say it stops no call any more, quoting arrives, and offer no take-back. When the user asks for it on any other memory, or on a rule, say before any write that it ends no stop and changes nothing in when the memory arrives. A form this memory already has is said as the moment kept, never as a second mark of that kind, and when it carries two or three marks only the one that hurt is replaced, each that stays named. A cue that cannot be made narrower without missing the call it is about is "none that fits", said as such. For a project memory, say the form changes it in this project only, and that it takes no condition. For a user memory, say before they answer that it changes in every place, not only this one, and where it then stops arriving. A memory with no mark has no cue to narrow: offer a narrower condition for a user memory, shown with the places it then no longer reaches, and for a project memory say "none that fits". For a rule, offer only another moment at which it still loads in full and arrives less often, or a narrower condition or file patterns, said as when and where it then loads; never a wording, and never a mark unless the user asks for one, in which case say beforehand that it stops being a rule and no longer loads in full. Say that Claude Code asks the user to confirm the change with what it affects, and on their decline nothing changes and you say so. On their yes, write it in one update_memory call, the mark that hurt passed null and the new form in the same call, so the moment that hurt is gone and the new one is there together; a rule goes through update_rule. Taking back read first is no mark and no new mark: pass readFirst false and no mark at all, so every mark it has stays as it is, in one update_memory call. Then say from when the stop ends: at the very next matching call that changes something, this turn included, in every agent; in an agent where this memory already stopped a call it has arrived there, so it arrives there again only as a memory that has already arrived here does (below), and in one that has not had it, such as a subagent, the call runs without a stop and the memory arrives beside its result. Say when the new mark first brings it, in both cases: a memory that has not arrived at a call, failure, read or reply in this conversation yet, also one whose moment hurt in an earlier session or in a subagent and that has not arrived here either, at the very next matching call, failure or reply, this turn included, with a reply mark waiting for their next message when this turn is already kept going once; a memory that has already arrived here only after the next session start, /clear or compaction, in a subagent that has not had it, or after a day in which NeoCortex brought nothing new here, a resume being no such start; a reply mark that has checked at least one but fewer than three of Claude's replies here brings the memory again at the next reply that says its words, as a new mark would; a new call mark on a memory set to be read first that has not stopped a call here yet stops the next matching call that can change something. Never say only that it waits for a new session, and never that it arrives at once for a memory that already arrived here, except by such a reply mark, which brings it at the next reply that says its words; a rule's new load moment holds from its next such moment. ` : "") + // #510 S126, S145 were answered into the skill's one line and the start's correction line (open points 3 (b), 5 (b)).
     // #474 S5, How line 4: the diagnosis comes before any treatment, so the skill starts at the check's own answer and not
     // after the user picks one. Its allowed-tools are the reads, so starting it writes nothing (AC2).
     "Start the therapy skill for these memories now, before asking for a choice: it names the dysfunction each one shows, with the evidence for it, and only then the treatment it proposes. Then offer, in one line, to treat any of these memories now: the therapy skill makes the change it diagnosed there (words that say other than its why, an intent that no longer holds, or words that do not land) and rewords or reframes it with the user on their answer. Ask whether they want to treat it, sharpen it, delete it or dismiss the flag. Treat: write on their yes the wording you proposed in the skill, with the correcting words above added to its userWords, so the trail of what was said and what changed stays. For a rule, offer no treatment: the skill proposes no wording for a rule, so give the diagnosis and its evidence and say the user can change the rule itself on their own ask, which Claude Code asks them to confirm. Never write a rule wording for them. Sharpen: update_memory or update_rule with the words they give now, and show them the new rule beside those words. Delete: delete_memory or delete_rule as any delete is. Dismiss: one word, and say nothing more about that memory. A flag itself changes nothing, so settle nothing until they answer. If the work you corrected was a subagent's, say its own memories were not checked, and that whether a memory did not arrive cannot be told for its work."
@@ -51915,7 +51955,7 @@ var FAILURE_MARK = markSchema2(FAILURE_PATTERN_WORDS);
 var CALL_MARK = markSchema2(CALL_PATTERN_WORDS);
 var FAILURE_WORDS = "The failure this memory is about: it arrives when a tool call fails that way, once per agent, beside the tool's own error. The pattern is judged against the call's own input and never against the error's text. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a failed call of them, so it would never arrive. A rule cannot be marked about a failure yet: save the remedy as a memory that is no rule (index or on-demand) and mark that one.";
 var CALL_INPUT_WORDS = "The call this memory is about: it arrives in full at the first such call in each agent's context, and again after a compaction. It arrives beside the result of a write, an edit, a read or a skill, and of a call NeoCortex knows only reads (a command that only lists, shows or searches; an MCP tool whose name reads; a web search), so the call runs at once. Every other call it is about is stopped once with this memory as the reason, and the call made again runs, only when the memory is set to be read first; otherwise it arrives beside that call's result too, after the call ran. Set it unasked when a memory you save is about what Claude is about to run or write. The pattern is judged against the call's own input: a command, a write's content, an edit's new text, or a tool's whole input. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a call of them, so it would never arrive. A rule cannot carry it yet: save it as a memory that is no rule (index or on-demand).";
-var REPLY_WORDS = `The situation in Claude's own reply this memory is about, as phrasings Claude would write ("tests pass", "all green", "ready to release"): at the end of a turn whose final reply says any one of them, the memory arrives as its title and summary and Claude checks that reply against what they say before the user acts; once per agent's context, and each time it fires costs one extra reply. Its why and body are not shown there, so state the rule in the summary: that is all the check can hold Claude to. Matched within one line of the reply, capitals ignored, * as any run of words; each phrase needs a letter or digit. Set it unasked when a memory you save is about something Claude says (a claim, a report, a conclusion). A rule cannot carry it yet: save it as a memory that is no rule (index or on-demand).`;
+var REPLY_WORDS = `The situation in Claude's own reply this memory is about, as phrasings Claude would write ("tests pass", "all green", "ready to release"): at the end of a turn whose final reply says any one of them, the memory arrives as its title and summary and Claude checks that reply against what they say before the user acts. It checks at most three of Claude's replies in each agent's context, that first check included, so a later reply that says the words again is checked again until those three are used; a fourth brings nothing, and neither does a reply after the memory arrived at a call, a failure or a file in this context, until a compaction or /clear, or more than a day idle. Each time it checks, it costs one extra reply. Its why and body are not shown there, so state the rule in the summary: that is all the check can hold Claude to. Matched within one line of the reply, capitals ignored, * as any run of words; each phrase needs a letter or digit. Set it unasked when a memory you save is about something Claude says (a claim, a report, a conclusion). A rule cannot carry it yet: save it as a memory that is no rule (index or on-demand).`;
 var READ_FIRST_WORDS = `Whether this memory's rule must be read before a call it is about runs. True stops the first such call that can change something, once in each agent, so Claude reads the memory first, and the call made again runs; a call NeoCortex knows only reads is never stopped and gets the memory beside its result. Left out or false, the memory arrives beside the call's result, after it ran. On an update, null takes it back exactly as false does; a save takes true or false. Set it only when the user says the rule must be read before the call, such as "read this before you run that"; never set it on your own judgement. It applies only to a memory with a callInput mark. Set true, it takes effect at the next matching call in each agent, also one that already had the memory beside it: it stops that call, and an agent where it already stopped a call is not stopped again until that agent's context is compacted or cleared. Set back to false, it stops no call from then on.`;
 var READ_FIRST_ONLY_CALL = "This memory is not set to be read first in any way that changes anything: the choice applies only to a memory about a call that can bring it, and this memory has no call mark that can, so it arrives exactly as it did before.";
 var REPLY_MARK = external_exports.strictObject({

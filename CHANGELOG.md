@@ -2,6 +2,13 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.1.0 - 2026-12-03
+
+- A memory with a reply mark now checks up to three of Claude's replies in one agent's context, the first check
+  included, instead of only the first: a later reply that says its words again is checked again until those three are
+  used. A compaction, `/clear` or more than a day idle starts the three afresh. In a conversation begun before the
+  update, a memory NeoCortex 1.0.0 had already brought counts as one check made (#543).
+
 ## 1.0.0 - 2026-12-02
 
 - The first stable release, after a feature freeze in which only bug fixes and release checks went in (0.16.5 to

@@ -32,12 +32,13 @@ code bundled into the server.
    a local folder that does not sync keeps them on this machine only, and another machine then has memories of its
    own. When two machines change the same memory before the sync tool has carried the first change across, both
    versions survive only if the sync tool keeps a conflict copy, which NeoCortex then reports; otherwise one change is
-   lost, and NeoCortex cannot see that. A memory moved between user and project scope on another machine can be
-   missing here for a while, until the sync tool has brought the moved copy; and it can stand here twice for a while,
-   until the tool has removed the old copy, in which case a load reports the two records of one memory as a second
-   copy and asks you to keep one. Wait for the sync tool instead: that notice goes away by itself once the old copy is
-   removed, and keeping one before that can delete the copy the move wrote. NeoCortex has measured no sync tool's
-   timing.
+   lost, and NeoCortex cannot see that. A memory moved between user and project scope on one machine can, for a
+   while, be missing or stand twice on your other machines: the move is two file changes, a record written in the new
+   scope and the old one removed, and the sync tool does not have to carry them across together or in that order. When
+   both stand, a load reports the two records of one memory as a second copy and asks you to keep one. Wait for the
+   sync tool instead: that notice goes away by itself once the old record is removed, and keeping one before that can
+   delete the record the move wrote, so that none is left once the old one is removed too. NeoCortex has measured no
+   sync tool's timing. Accepted as a known risk on 2026-12-03 at 08:40 (UTC+01:00).
 
 2. In a terminal, add the marketplace and install the plugin, with the full path of that folder as its option
    `memory_folder`. In PowerShell:
@@ -208,8 +209,10 @@ memory's rule in its summary if you want the check to hold Claude to it, since o
 the reply that ends a turn is
 heard, never text before an earlier tool call, a tool call's input or your own message. A phrase matches within one line
 of the reply, capitals ignored, `*` for any run of words, with a word boundary at its start; a phrase with no letter or
-digit is refused. It arrives once per agent's context and again after a compaction or `/clear`, and each time it fires
-it costs **one extra reply**, so NeoCortex keeps a turn going at most once per message you send. A subagent's final reply
+digit is refused. It arrives at most three times in one agent's context and again after a compaction or `/clear`, or more
+than a day idle, and a memory Claude already had at a call or a failure arrives at no reply of that context; each time
+it fires it costs **one extra reply**, so NeoCortex keeps a turn going at most once per message you send. A subagent's
+final reply
 is heard the same way before it hands back, and its whole report then reaches the session that started it; Claude Code's
 own helper agents are not. When NeoCortex cannot check a reply,
 you see one line at the end of the turn and the turn ends. A rule cannot carry one yet.
@@ -458,9 +461,10 @@ whose moment hurt in an earlier session or in a subagent and that has not arrive
 next matching call, failure or reply, this turn included, though a reply mark waits for your next message when NeoCortex
 has already kept this turn going once. One that has already arrived here arrives again only after the next session
 start, `/clear` or compaction, in a subagent that has not had it, or after a day in which NeoCortex brought nothing new
-here; a resumed session is no such start. A new call mark on a memory set to be read first that has not stopped a call
-here yet stops the next matching call that can change something. A rule's new load moment holds from its next such
-moment. The offer and the end name both cases.
+here; a resumed session is no such start; a reply mark that has checked at least one but fewer than three of Claude's
+replies here brings the memory again at the next reply that says its words, as a new mark would. A new call mark on a
+memory set to be read first that has not stopped a call here yet stops the next matching call that can change
+something. A rule's new load moment holds from its next such moment. The offer and the end name both cases.
 
 **A memory that cannot have hurt here is never named that way.** One that is on demand with no mark, whose condition
 does not hold in this project, that expired or was replaced or overridden, a handoff, another project's, or one whose

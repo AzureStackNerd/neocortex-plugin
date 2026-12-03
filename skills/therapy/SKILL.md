@@ -236,9 +236,12 @@ One offer per treatment, each answered on its own. Show before and after, so the
     has already kept this turn going once.
     A memory that has already arrived here arrives again only after the next session start, `/clear` or compaction, in a
     subagent that has not had it, or after a day in which NeoCortex brought nothing new here, and a resume is no such
-    start. A new call mark on a memory set to be read first that has not stopped a call here yet stops the next matching
-    call that can change something, in this conversation. Never say only that it waits for a new session, and never that
-    it arrives at once for a memory that already arrived here. A rule's new load moment holds from its next such moment.
+    start. A reply mark that has checked at least one but fewer than three of Claude's replies here is the exception: it
+    brings the memory again at the next reply that says its words, as a new mark would. A new call mark on a memory set
+    to be read first that has not stopped a call here yet stops the next matching call that can change something, in
+    this conversation. Never say only that it waits for a new session, and never that it arrives at once for a memory
+    that already arrived here, except by such a reply mark, which brings it at the next reply that says its words. A
+    rule's new load moment holds from its next such moment.
 - **A rule gets no proposed wording at all.** A rule is any memory that loads in full at the start, at a prompt or at an
   edit, or is `enforced`. For a rule you show the diagnosis and its evidence, and you propose **no wording** — not a
   rewording, not one "with the same meaning", not a reframe, and not a suggestion of the words to use. Say that therapy
@@ -367,7 +370,9 @@ this conversation yet — one that reached you only as its title or by a lookup,
 session or in a subagent and that has not arrived here either — at the very next matching call, failure or reply, this
 turn included, with a reply mark waiting for their next message when this turn is already kept going once; and for a
 memory that has already arrived here, only after the next session start, `/clear` or compaction, in a subagent that has
-not had it, or after a day in which NeoCortex brought nothing new here, a resume being no such start. A new call mark on
+not had it, or after a day in which NeoCortex brought nothing new here, a resume being no such start; a reply mark that
+has checked at least one but fewer than three of Claude's replies here brings the memory again at the next reply that
+says its words, as a new mark would. A new call mark on
 a memory set to be read first that has not stopped a call here yet stops the next matching call that can change
 something; for a rule, from its next such moment. In the sitting over the store, add
 which listed memories were not looked at or not answered, and that the next `/neocortex:therapy` reaches them (S87).
