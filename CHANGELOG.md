@@ -2,6 +2,12 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.2.3 - 2026-12-04
+
+- A release no longer stops at its test gate when the suite runs under load: the test that guards how fast a memory's
+  check is judged now times only the check's own comparing, so a check that is slow in itself still fails it, while
+  other tests running at the same moment no longer do (#547). Nothing changes for users of the plugin.
+
 ## 1.2.2 - 2026-12-04
 
 - The documentation and the descriptions Claude reads when it saves a memory now say exactly what each kind of pattern
