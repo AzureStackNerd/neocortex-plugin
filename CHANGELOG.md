@@ -2,6 +2,13 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.2.4 - 2026-12-04
+
+- A memory's check now says how its patterns are matched, in both READMEs and in the text Claude reads when it saves or
+  updates a memory: capitals count, in the pattern, the `unless` and the tool name, so a check of `bash` stops no Bash
+  call; and a pattern with no `*` matches only the whole text, so a field of the call's JSON written alone, such as
+  `"run_in_background":true`, needs a `*` on each side (#546). How a check is judged is unchanged.
+
 ## 1.2.3 - 2026-12-04
 
 - A release no longer stops at its test gate when the suite runs under load: the test that guards how fast a memory's
