@@ -2,6 +2,18 @@
 
 The sections up to 0.3.1 were written afterwards from the history.
 
+## 1.2.2 - 2026-12-04
+
+- The documentation and the descriptions Claude reads when it saves a memory now say exactly what each kind of pattern
+  is matched against, per tool: a call mark's and a failure mark's pattern (a command as written, the text a write
+  writes, a file tool's path with every `\` written as `/`, any other tool's whole input as JSON text with `\` escaped
+  as `\\`), a reply mark's phrases (one line of the reply, capitals ignored, backticks and `*` dropped from the reply)
+  and a file rule's pattern (a file's path, or a search's own filter by its literal end, or its path when it has no
+  filter). Each carries an example that is tested against the real matcher, and `count_cues` says its cues are matched
+  as the marks are. Nothing about how a pattern is matched changed: a call mark on Read, Grep or Glob, or a failure mark
+  on a file tool, Grep or Glob, saved with a Windows backslash path still fires at no call, and the text now says to
+  write that path with `/`; a mark on a shell command keeps matching the command as written, backslashes included.
+
 ## 1.2.1 - 2026-12-03
 
 - The documentation and the descriptions Claude reads for a memory's check now say exactly what its pattern is matched

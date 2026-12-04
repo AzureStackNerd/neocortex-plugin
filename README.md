@@ -177,15 +177,26 @@ default is `index`.
 | `on-demand` | Only when Claude asks for it by id or search | Nothing until then; `get_memory` and `search_memories` always reach it |
 
 A memory can also carry a **failure mark** (`failure: {tool, pattern}`). It then arrives when a tool call fails the way
-its tool and pattern say, once per agent and beside the tool's own error. The pattern is judged against the call's own
-input (a shell's command, a file tool's path, any other tool's arguments), never against the error text, and a rule
+its tool and pattern say, once per agent and beside the tool's own error. Its `tool` is compared exactly as Claude Code
+names it, capitals counting, so `bash` fires at no failed `Bash` call, and its pattern is judged against the call's own
+input and never against the error text, as the passage below says. A rule
 cannot carry one yet. A mark naming NeoCortex's own tools is refused, since no NeoCortex hook sees a failed call of
 them, so it would never arrive.
 
+**What a failure mark's pattern is matched against.** A glob with the same matcher as a call mark's: `*` matches any
+run of characters, / and spaces included; capitals count, and the whole text must match; every other character stands
+for itself (? [ and { too). A failed Bash or PowerShell call by its whole command; a failed Read, Write, Edit,
+MultiEdit, NotebookEdit, Grep or Glob by the path it names, with every `\` written as `/` and its own filter never
+judged; any other tool's whole input as JSON text, compact and in Claude Code's field order, a quote or `\` inside a
+value escaped, so a Windows path's `\` is `\\` there. A mark naming several tools judges each call by that tool's own
+text. Never the error's own text. Empty: every call of that tool. Examples: `npm test*` at a failed command `npm test`;
+`**/infra/*.bicep` at a failed Read of `C:/repo/infra/main.bicep`; `*/x/secret.env` at a failed Read of
+`C:\x\secret.env`; `{"pattern":"ABC"}` at an MCP call whose whole input is exactly that.
+
 A memory can carry a **call mark** (`callInput: {tool, pattern}`) instead, or as well. It then arrives in full at the
 first call in each agent's context whose own input the tool and pattern are about, once per agent and again after a
-compaction or `/clear`. The pattern judges what the call is about to do: a shell's command, a `Write`'s content, an
-`Edit`'s new text and never what it removes, a notebook's new source, a path, or any other tool's whole input. A call
+compaction or `/clear`. The pattern judges what the call is about to do, as the passage below says, and its `tool` is
+compared exactly as Claude Code names it, capitals counting, so `bash` fires at no `Bash` call. A call
 NeoCortex knows only reads — a command that only lists, shows, searches or echoes, an MCP tool whose name reads, a web
 search — gets the memory **beside its result**, so the call runs at once, and so do a write, an edit, a read, a search
 and a skill, so Claude can correct the file or follow the memory while doing what the skill says. Every other call — one
@@ -195,6 +206,17 @@ when the memory is set to be **read first** (`readFirst: true`), your choice per
 every memory saved before that choice existed. A refusal's reason is not held to the 10,000 characters a hook's context
 gets, so every memory about that call is in it: within 40,000 characters each memory's whole text is in the refusal, and
 past that every memory is still named with its rule while the whole text of any not shown is one `get_memory` call away.
+
+**What a call mark's pattern is matched against.** A glob over the call's own input: `*` matches any run of
+characters, / and spaces included; capitals count, and the whole text must match; every other character stands for
+itself (? [ and { too). Per tool: a Bash or PowerShell command as written; a Write's content, an Edit's new
+text, each of a MultiEdit's new texts, a NotebookEdit's new source; a Read's, Grep's or Glob's path, with every `\`
+written as `/`, a Grep's or a Glob's own filter never judged, and no text at all for one that names no path; any other
+tool's whole input as JSON text, compact and in Claude Code's field order, a quote or `\` inside a value escaped, so a
+Windows path's `\` is `\\` there. A mark naming several tools judges each call by that tool's own text. A write is
+never judged by the path it names: a memory about which file it is belongs in appliesWhen.files. Empty: every call of
+that tool. Examples: `*/x/secret.env` at a Read of `C:\x\secret.env`.
+
 A memory may carry a **check** (`check: {tool, pattern, unless?}`) instead of, or beside, its call mark: the calls that
 break its rule. A call the check names is **stopped before it runs**, every time, with the memory as the reason — also
 one NeoCortex knows only reads — and the same call made again unchanged, right away, runs, so a wrong stop costs one
@@ -225,16 +247,18 @@ A memory can carry a **reply mark** (`reply: {phrases}`) as well: the words of a
 memory arrives as its title and summary, never its why or body, and Claude checks that reply against what they say; the
 turn then ends with that reply's own closing lines still the last thing you read, when it needed no correction. State a
 memory's rule in its summary if you want the check to hold Claude to it, since only the summary reaches the check. Only
-the reply that ends a turn is
-heard, never text before an earlier tool call, a tool call's input or your own message. A phrase matches within one line
-of the reply, capitals ignored, `*` for any run of words, with a word boundary at its start; a phrase with no letter or
-digit is refused. It arrives at most three times in one agent's context and again after a compaction or `/clear`, or more
-than a day idle, and a memory Claude already had at a call or a failure arrives at no reply of that context; each time
-it fires it costs **one extra reply**, so NeoCortex keeps a turn going at most once per message you send. A subagent's
-final reply
-is heard the same way before it hands back, and its whole report then reaches the session that started it; Claude Code's
-own helper agents are not. When NeoCortex cannot check a reply,
-you see one line at the end of the turn and the turn ends. A rule cannot carry one yet.
+the reply that ends a turn is heard, never text before an earlier tool call, a tool call's input or your own message.
+What each phrase is matched against is below. It arrives at most three times in one agent's context and again after a
+compaction or `/clear`, or more than a day idle, and a memory Claude already had at a call or a failure arrives at no
+reply of that context; each time it fires it costs **one extra reply**, so NeoCortex keeps a turn going at most once per
+message you send. A subagent's final reply is heard the same way before it hands back, and its whole report then reaches
+the session that started it; Claude Code's own helper agents are not. When NeoCortex cannot check a reply, you see one
+line at the end of the turn and the turn ends. A rule cannot carry one yet.
+
+**What a reply mark's phrases are matched against.** Matched within one line of the reply, capitals ignored, a word
+boundary at its start and none at its end; `*` in a phrase matches any run of characters, not of words; backticks and
+`*` are dropped from the reply, ’ reads as ', a run of spaces as one; a phrase with no letter or digit is refused.
+Examples: `tests pass` at `All 14 tests passed.`.
 
 **Rules.** A memory that loads on its own at a moment (`startup`, `prompt`, `question`, `subagent` or `edit`), or that
 is enforced, is a rule. Claude changes a rule only with `save_rule`, `update_rule` or `delete_rule`, and Claude Code
@@ -297,6 +321,18 @@ Such a rule arrives:
 A pattern names one kind of file: it has no slash, such as `*.md`, or starts with `**/`, such as `**/infra/*.bicep`. It
 matches such a file wherever it lies, in a subfolder, a worktree, another repository or a temp folder, in any letter
 case. A new rule that would leave another one without room at the edit of some file names that one in its question.
+
+**What a file pattern is matched against.** Patterns for one kind of file, such as `**/*.bicep`, `*.md` or
+`**/infra/*.bicep`: no slash, such as `*.md`, or starting with `**/`, such as `**/infra/*.bicep`; capitals ignored;
+`*` stays inside one file name, `**` spans folders; `?` is one character, `[...]` one of a set, `{a,b}` either word; a
+backslash, or a folder from the repository's root, is refused at save with the pattern that works. The memory arrives
+at an edit of such a file, wherever it lies, and once per agent at a read or search of one. Needs delivery edit and
+user scope. A file pattern is judged against the path of the file an edit or a read names, with every `\` read as `/`,
+the whole path from its root. A search with a filter is judged by that filter, compared by its literal end, and a
+filter ending in a wildcard names no kind: the filter is a Grep's glob, a Grep's type as the files of that extension,
+or a Glob's pattern; a search with no filter is judged by its path, exactly as a read is; and a rule that ends in a
+wildcard has no literal end, so it arrives at every search that names a kind. Examples: `**/infra/*.bicep` at
+`C:/repo/infra/main.bicep`.
 
 To change which files a rule is about, or to give a pattern to a memory you already have, ask Claude: it changes the
 memory in place, so it keeps its id and the exceptions that name it. The question names the files before and after,
